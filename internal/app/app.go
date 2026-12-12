@@ -5,34 +5,47 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
-	"github.com/labdns/labdns/internal/audit"
-	"github.com/labdns/labdns/internal/config"
-	"github.com/labdns/labdns/internal/dns"
-	dockerdiscovery "github.com/labdns/labdns/internal/integrations/discovery/docker"
-	"github.com/labdns/labdns/internal/integrations/providers/adguard"
-	"github.com/labdns/labdns/internal/integrations/providers/hostsfile"
-	"github.com/labdns/labdns/internal/integrations/providers/pihole"
-	"github.com/labdns/labdns/internal/integrations/providers/rfc2136"
-	"github.com/labdns/labdns/internal/integrations/providers/technitium"
-	"github.com/labdns/labdns/internal/naming"
-	"github.com/labdns/labdns/internal/records"
-	"github.com/labdns/labdns/internal/state"
-	"github.com/labdns/labdns/internal/transaction"
-	"github.com/labdns/labdns/internal/verification"
+	"github.com/NolanCotter/labdns/internal/audit"
+	"github.com/NolanCotter/labdns/internal/config"
+	"github.com/NolanCotter/labdns/internal/dns"
+	dockerdiscovery "github.com/NolanCotter/labdns/internal/integrations/discovery/docker"
+	"github.com/NolanCotter/labdns/internal/integrations/providers/adguard"
+	"github.com/NolanCotter/labdns/internal/integrations/providers/hostsfile"
+	"github.com/NolanCotter/labdns/internal/integrations/providers/pihole"
+	"github.com/NolanCotter/labdns/internal/integrations/providers/rfc2136"
+	"github.com/NolanCotter/labdns/internal/integrations/providers/technitium"
+	"github.com/NolanCotter/labdns/internal/naming"
+	"github.com/NolanCotter/labdns/internal/records"
+	"github.com/NolanCotter/labdns/internal/state"
+	"github.com/NolanCotter/labdns/internal/transaction"
+	"github.com/NolanCotter/labdns/internal/verification"
 )
 
 type App struct {
 	Config   config.Config
 	Store    *state.Store
 	Provider dns.Provider
+	// DiscoverOverride replaces Docker discovery when set (tests, embedding).
+	DiscoverOverride func(context.Context) ([]dns.Service, error)
+	// NowFunc overrides the clock when set (tests).
+	NowFunc func() time.Time
 }
+
+func (a *App) now() time.Time {
+	if a.NowFunc != nil {
+		return a.NowFunc().UTC()
+	}
+	return time.Now().UTC()
+}
+
 type Plan struct {
-	Services []dns.Service       `json:"services"`
-	Desired  []dns.DesiredRecord `json:"desired"`
-	Changes  []dns.Change        `json:"changes"`
+	Services []dns.Service       `json:"services" yaml:"services"`
+	Desired  []dns.DesiredRecord `json:"desired" yaml:"desired"`
+	Changes  []dns.Change        `json:"changes" yaml:"changes"`
 }
 type Check struct {
 	Name     string `json:"name" yaml:"name"`
@@ -85,6 +98,9 @@ func New(c config.Config) (*App, error) {
 }
 func (a *App) Close() error { return a.Store.Close() }
 func (a *App) Discover(ctx context.Context) ([]dns.Service, error) {
+	if a.DiscoverOverride != nil {
+		return a.DiscoverOverride(ctx)
+	}
 	if !a.Config.Discovery.Docker.Enabled {
 		return nil, nil
 	}
@@ -127,7 +143,12 @@ func (a *App) CreatePlan(ctx context.Context) (Plan, error) {
 	}
 	existing := []dns.DNSRecord{}
 	seen := map[string]bool{}
+	zoneList := make([]string, 0, len(zones))
 	for zone := range zones {
+		zoneList = append(zoneList, zone)
+	}
+	sort.Strings(zoneList)
+	for _, zone := range zoneList {
 		items, e := a.Provider.ListRecords(ctx, zone)
 		if e != nil {
 			return Plan{}, e
@@ -272,7 +293,7 @@ func (a *App) Apply(ctx context.Context, plan Plan) (transaction.Result, error) 
 	if e != nil {
 		return res, e
 	}
-	now := time.Now().UTC()
+	now := a.now()
 	if e = a.Store.ReconcileManaged(a.Provider.ID(), plan.Desired, now); e != nil {
 		return res, e
 	}
@@ -359,6 +380,8 @@ func (a *App) Doctor(ctx context.Context) Report {
 	instances, e := a.Provider.Detect(ctx)
 	if e != nil {
 		add("provider detection", "fail", e.Error())
+	} else if len(instances) == 0 {
+		add("provider detection", "fail", "no provider instance detected")
 	} else {
 		add("provider detection", "pass", fmt.Sprintf("%s detected at %s", a.Provider.DisplayName(), instances[0].BaseURL))
 		if e = a.Provider.Validate(ctx, instances[0], ""); e != nil {
@@ -422,7 +445,66 @@ func (a *App) Repair(ctx context.Context, olderThan time.Time) (RepairReport, er
 }
 func (a *App) Export() (Export, error) {
 	s, e := a.Store.Export()
-	return Export{Version: 1, ExportedAt: time.Now().UTC(), Installation: a.Config.Installation.Name, Provider: a.Provider.ID(), Domain: a.Config.Domain.Zone, State: s}, e
+	return Export{Version: 1, ExportedAt: a.now(), Installation: a.Config.Installation.Name, Provider: a.Provider.ID(), Domain: a.Config.Domain.Zone, State: s}, e
+}
+
+// ReconcileResult summarises one daemon reconciliation pass.
+type ReconcileResult struct {
+	Plan             Plan                `json:"plan" yaml:"plan"`
+	Applied          bool                `json:"applied" yaml:"applied"`
+	Pending          bool                `json:"pending" yaml:"pending"`
+	Transaction      *transaction.Result `json:"transaction,omitempty" yaml:"transaction,omitempty"`
+	Pruned           []dns.DNSRecord     `json:"pruned" yaml:"pruned"`
+	PruneTransaction *transaction.Result `json:"prune_transaction,omitempty" yaml:"prune_transaction,omitempty"`
+}
+
+// ReconcileOnce runs a single discover-plan-(apply)-(prune) pass honoring
+// reconciliation.automatic_updates and automatic_deletes. When the plan
+// has no actionable changes the provider already matches desired state,
+// so only stale marking is synced (without a transaction or ownership
+// adoption); this is what lets disappeared services become stale even
+// on quiet ticks.
+func (a *App) ReconcileOnce(ctx context.Context) (ReconcileResult, error) {
+	plan, e := a.CreatePlan(ctx)
+	res := ReconcileResult{Plan: plan, Pruned: []dns.DNSRecord{}}
+	if e != nil {
+		return res, e
+	}
+	actionable := false
+	for _, c := range plan.Changes {
+		if c.Type != dns.ChangeNoChange {
+			actionable = true
+			break
+		}
+	}
+	if actionable && a.Config.Reconciliation.AutomaticUpdates {
+		tx, e := a.Apply(ctx, plan)
+		res.Transaction = &tx
+		res.Applied = e == nil
+		if e != nil {
+			return res, e
+		}
+	} else if actionable {
+		res.Pending = true
+	} else if e := a.Store.MarkMissingStale(a.Provider.ID(), plan.Desired, a.now()); e != nil {
+		// Quiet tick: the provider already matches desired state, so only
+		// stale marking is synced. Ownership is deliberately not recorded
+		// here — matching content alone must never adopt a record that
+		// LabDNS did not create (explicit Apply/Adopt does that).
+		return res, e
+	}
+	if a.Config.Reconciliation.AutomaticDeletes {
+		before := a.now().Add(-a.Config.Reconciliation.StaleGracePeriod)
+		tx, pruned, e := a.Prune(ctx, before)
+		res.Pruned = pruned
+		if tx.ID != "" {
+			res.PruneTransaction = &tx
+		}
+		if e != nil {
+			return res, e
+		}
+	}
+	return res, nil
 }
 func (a *App) Backup(path string) error { return a.Store.Backup(path) }
 

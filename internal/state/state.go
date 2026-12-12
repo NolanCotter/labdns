@@ -6,9 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"github.com/labdns/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/dns"
 	_ "modernc.org/sqlite"
 )
 
@@ -18,43 +19,43 @@ type Store struct {
 }
 
 type ManagedRecord struct {
-	ProviderID string
-	Zone       string
-	Name       string
-	Type       string
-	Value      string
-	ServiceID  string
-	UpdatedAt  time.Time
-	StaleSince *time.Time
+	ProviderID string     `json:"provider_id" yaml:"provider_id"`
+	Zone       string     `json:"zone" yaml:"zone"`
+	Name       string     `json:"name" yaml:"name"`
+	Type       string     `json:"type" yaml:"type"`
+	Value      string     `json:"value" yaml:"value"`
+	ServiceID  string     `json:"service_id" yaml:"service_id"`
+	UpdatedAt  time.Time  `json:"updated_at" yaml:"updated_at"`
+	StaleSince *time.Time `json:"stale_since,omitempty" yaml:"stale_since,omitempty"`
 }
 type Transaction struct {
-	ID          string    `json:"id"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at,omitempty"`
-	Status      string    `json:"status"`
-	Error       string    `json:"error,omitempty"`
+	ID          string    `json:"id" yaml:"id"`
+	StartedAt   time.Time `json:"started_at" yaml:"started_at"`
+	CompletedAt time.Time `json:"completed_at,omitempty" yaml:"completed_at,omitempty"`
+	Status      string    `json:"status" yaml:"status"`
+	Error       string    `json:"error,omitempty" yaml:"error,omitempty"`
 }
 type AuditEvent struct {
-	ID            string `json:"id"`
-	Timestamp     string `json:"timestamp"`
-	EventType     string `json:"event_type"`
-	Actor         string `json:"actor"`
-	Provider      string `json:"provider,omitempty"`
-	RecordName    string `json:"record_name,omitempty"`
-	RecordType    string `json:"record_type,omitempty"`
-	PreviousValue string `json:"previous_value,omitempty"`
-	NewValue      string `json:"new_value,omitempty"`
-	Result        string `json:"result"`
-	Reason        string `json:"reason,omitempty"`
-	TransactionID string `json:"transaction_id,omitempty"`
-	Metadata      string `json:"metadata,omitempty"`
+	ID            string `json:"id" yaml:"id"`
+	Timestamp     string `json:"timestamp" yaml:"timestamp"`
+	EventType     string `json:"event_type" yaml:"event_type"`
+	Actor         string `json:"actor" yaml:"actor"`
+	Provider      string `json:"provider,omitempty" yaml:"provider,omitempty"`
+	RecordName    string `json:"record_name,omitempty" yaml:"record_name,omitempty"`
+	RecordType    string `json:"record_type,omitempty" yaml:"record_type,omitempty"`
+	PreviousValue string `json:"previous_value,omitempty" yaml:"previous_value,omitempty"`
+	NewValue      string `json:"new_value,omitempty" yaml:"new_value,omitempty"`
+	Result        string `json:"result" yaml:"result"`
+	Reason        string `json:"reason,omitempty" yaml:"reason,omitempty"`
+	TransactionID string `json:"transaction_id,omitempty" yaml:"transaction_id,omitempty"`
+	Metadata      string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 type Export struct {
-	Version  int             `json:"version"`
-	Managed  []ManagedRecord `json:"managed_records"`
-	Txns     []Transaction   `json:"transactions"`
-	Audit    []AuditEvent    `json:"audit_events"`
-	Exported time.Time       `json:"exported_at"`
+	Version  int             `json:"version" yaml:"version"`
+	Managed  []ManagedRecord `json:"managed_records" yaml:"managed_records"`
+	Txns     []Transaction   `json:"transactions" yaml:"transactions"`
+	Audit    []AuditEvent    `json:"audit_events" yaml:"audit_events"`
+	Exported time.Time       `json:"exported_at" yaml:"exported_at"`
 }
 
 func Open(dataDir string) (*Store, error) {
@@ -130,17 +131,28 @@ func (s *Store) IntegrityCheck() error {
 	}
 	return nil
 }
+
+// Ownership keys are canonicalized (lowercase zone/name, uppercase type,
+// no trailing dot) so provider-reported casing can never hide a managed
+// record or create a differently-cased duplicate ownership row.
+func canonZone(s string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+}
+func canonName(s string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+}
+func canonType(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
 func (s *Store) MarkManaged(provider, zone, name, typ, value, serviceID string) error {
-	_, e := s.DB.Exec(`INSERT INTO managed_records(provider_id,zone,name,type,value,service_id,updated_at,stale_since) VALUES(?,?,?,?,?,?,?,NULL) ON CONFLICT(provider_id,zone,name,type) DO UPDATE SET value=excluded.value,service_id=excluded.service_id,updated_at=excluded.updated_at,stale_since=NULL`, provider, zone, name, typ, value, serviceID, time.Now().UTC().Format(time.RFC3339Nano))
+	_, e := s.DB.Exec(`INSERT INTO managed_records(provider_id,zone,name,type,value,service_id,updated_at,stale_since) VALUES(?,?,?,?,?,?,?,NULL) ON CONFLICT(provider_id,zone,name,type) DO UPDATE SET value=excluded.value,service_id=excluded.service_id,updated_at=excluded.updated_at,stale_since=NULL`, provider, canonZone(zone), canonName(name), canonType(typ), value, serviceID, time.Now().UTC().Format(time.RFC3339Nano))
 	return e
 }
 func (s *Store) RemoveManaged(provider, zone, name, typ string) error {
-	_, e := s.DB.Exec("DELETE FROM managed_records WHERE provider_id=? AND zone=? AND name=? AND type=?", provider, zone, name, typ)
+	_, e := s.DB.Exec("DELETE FROM managed_records WHERE provider_id=? AND zone=? AND name=? AND type=?", provider, canonZone(zone), canonName(name), canonType(typ))
 	return e
 }
 func (s *Store) IsManaged(provider, zone, name, typ string) (bool, error) {
 	var n int
-	e := s.DB.QueryRow("SELECT COUNT(1) FROM managed_records WHERE provider_id=? AND zone=? AND name=? AND type=?", provider, zone, name, typ).Scan(&n)
+	e := s.DB.QueryRow("SELECT COUNT(1) FROM managed_records WHERE provider_id=? AND zone=? AND name=? AND type=?", provider, canonZone(zone), canonName(name), canonType(typ)).Scan(&n)
 	return n > 0, e
 }
 func (s *Store) ListManaged(provider string) ([]ManagedRecord, error) {
@@ -185,7 +197,7 @@ func (s *Store) ReconcileManaged(provider string, desired []dns.DesiredRecord, n
 	for _, d := range desired {
 		k := recordKey(d.Zone, d.Name, string(d.Type))
 		want[k] = true
-		if _, e = tx.Exec(`INSERT INTO managed_records(provider_id,zone,name,type,value,service_id,updated_at,stale_since) VALUES(?,?,?,?,?,?,?,NULL) ON CONFLICT(provider_id,zone,name,type) DO UPDATE SET value=excluded.value,service_id=excluded.service_id,updated_at=excluded.updated_at,stale_since=NULL`, provider, d.Zone, d.Name, string(d.Type), d.Value, d.ServiceID, nowText); e != nil {
+		if _, e = tx.Exec(`INSERT INTO managed_records(provider_id,zone,name,type,value,service_id,updated_at,stale_since) VALUES(?,?,?,?,?,?,?,NULL) ON CONFLICT(provider_id,zone,name,type) DO UPDATE SET value=excluded.value,service_id=excluded.service_id,updated_at=excluded.updated_at,stale_since=NULL`, provider, canonZone(d.Zone), canonName(d.Name), canonType(string(d.Type)), d.Value, d.ServiceID, nowText); e != nil {
 			return e
 		}
 	}
@@ -336,4 +348,37 @@ func (s *Store) ListAudit() ([]AuditEvent, error) {
 	}
 	return out, rows.Err()
 }
-func recordKey(zone, name, typ string) string { return zone + "|" + name + "|" + typ }
+func recordKey(zone, name, typ string) string {
+	return canonZone(zone) + "|" + canonName(name) + "|" + canonType(typ)
+}
+
+// MarkMissingStale marks managed records absent from desired as stale
+// without recording any new ownership. It is the daemon-safe counterpart
+// of ReconcileManaged: a quiet reconciliation tick must never silently
+// adopt a pre-existing unmanaged record merely because its content
+// happens to match the desired value.
+func (s *Store) MarkMissingStale(provider string, desired []dns.DesiredRecord, now time.Time) error {
+	existing, e := s.ListManaged(provider)
+	if e != nil {
+		return e
+	}
+	want := map[string]bool{}
+	for _, d := range desired {
+		want[recordKey(d.Zone, d.Name, string(d.Type))] = true
+	}
+	tx, e := s.DB.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	nowText := now.UTC().Format(time.RFC3339Nano)
+	for _, r := range existing {
+		if want[recordKey(r.Zone, r.Name, r.Type)] || r.StaleSince != nil {
+			continue
+		}
+		if _, e = tx.Exec("UPDATE managed_records SET stale_since=? WHERE provider_id=? AND zone=? AND name=? AND type=?", nowText, provider, r.Zone, r.Name, r.Type); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}

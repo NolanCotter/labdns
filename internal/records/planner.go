@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/NolanCotter/labdns/internal/dns"
+	"github.com/google/uuid"
 )
 
 func Plan(_ context.Context, desired []dns.DesiredRecord, existing []dns.DNSRecord) ([]dns.Change, error) {

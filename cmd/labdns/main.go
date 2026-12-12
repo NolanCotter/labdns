@@ -11,11 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NolanCotter/labdns/internal/app"
+	"github.com/NolanCotter/labdns/internal/config"
+	"github.com/NolanCotter/labdns/internal/daemon"
+	"github.com/NolanCotter/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/tui"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/labdns/labdns/internal/app"
-	"github.com/labdns/labdns/internal/config"
-	"github.com/labdns/labdns/internal/dns"
-	"github.com/labdns/labdns/internal/tui"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -127,7 +128,7 @@ func applyCmd(o *options) *cobra.Command {
 func providersCmd(o *options) *cobra.Command {
 	return &cobra.Command{Use: "providers", Short: "List supported DNS providers", RunE: func(cmd *cobra.Command, args []string) error {
 		return printResult([]map[string]string{
-			{"type": "pihole", "name": "Pi-hole", "records": "A"},
+			{"type": "pihole", "name": "Pi-hole", "records": "A, AAAA"},
 			{"type": "adguard", "name": "AdGuard Home", "records": "A, AAAA, CNAME"},
 			{"type": "technitium", "name": "Technitium DNS Server", "records": "A, AAAA, CNAME, PTR, SRV, TXT"},
 			{"type": "rfc2136", "name": "RFC 2136 dynamic DNS", "records": "A, AAAA, CNAME, PTR, SRV, TXT"},
@@ -263,60 +264,38 @@ func exportCmd(o *options) *cobra.Command {
 func daemonCmd(o *options) *cobra.Command {
 	var once bool
 	c := &cobra.Command{Use: "daemon", Short: "Run periodic reconciliation", RunE: func(cmd *cobra.Command, args []string) error {
-		for {
-			a, e := load(o)
-			if e != nil {
-				return e
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
-			plan, e := a.CreatePlan(ctx)
-			if e == nil && a.Config.Reconciliation.AutomaticUpdates {
-				actionable := false
-				for _, c := range plan.Changes {
-					if c.Type != dns.ChangeNoChange {
-						actionable = true
-					}
-				}
-				if actionable {
-					if _, e = a.Apply(ctx, plan); e != nil {
-						cancel()
-						a.Close()
-						return e
-					}
-				}
-			}
-			if e == nil && a.Config.Reconciliation.AutomaticDeletes {
-				if _, _, e = a.Prune(ctx, time.Now().UTC().Add(-a.Config.Reconciliation.StaleGracePeriod)); e != nil {
-					cancel()
-					a.Close()
-					return e
-				}
-			}
-			cancel()
-			a.Close()
-			if e != nil {
-				return e
-			}
-			if once {
-				return printResult(map[string]string{"status": "ok"}, o.json)
-			}
-			select {
-			case <-cmd.Context().Done():
-				return nil
-			case <-time.After(a.Config.Reconciliation.Interval):
-			}
+		a, e := load(o)
+		if e != nil {
+			return e
 		}
+		defer a.Close()
+		reconcile := func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			defer cancel()
+			res, e := a.ReconcileOnce(ctx)
+			if e != nil {
+				return e
+			}
+			return printResult(res, o.json)
+		}
+		if once {
+			return reconcile(cmd.Context())
+		}
+		return daemon.Run(cmd.Context(), a.Config.Reconciliation.Interval, reconcile, func(e error) {
+			fmt.Fprintf(os.Stderr, "labdns daemon: %v\n", e)
+		})
 	}}
 	c.Flags().BoolVar(&once, "once", false, "run one reconciliation pass and exit")
 	return c
 }
 func tuiCmd(o *options) *cobra.Command {
 	return &cobra.Command{Use: "tui", RunE: func(cmd *cobra.Command, args []string) error {
-		c, e := config.Load(o.configPath)
+		a, e := load(o)
 		if e != nil {
 			return e
 		}
-		_, e = tea.NewProgram(tui.New(c.Provider.Type, c.Domain.Zone), tea.WithAltScreen()).Run()
+		defer a.Close()
+		_, e = tea.NewProgram(tui.NewWithBackend(a.Config.Provider.Type, a.Config.Domain.Zone, a), tea.WithAltScreen()).Run()
 		return e
 	}}
 }

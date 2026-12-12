@@ -144,8 +144,8 @@ func (c Config) Validate() error {
 	if c.Verification.Timeout <= 0 {
 		errs = append(errs, "verification.timeout: must be positive")
 	}
-	if c.Reconciliation.Interval <= 0 && c.Reconciliation.AutomaticUpdates {
-		errs = append(errs, "reconciliation.interval: must be positive when automatic_updates is enabled")
+	if c.Reconciliation.Interval <= 0 {
+		errs = append(errs, "reconciliation.interval: must be positive")
 	}
 	if c.Reconciliation.StaleGracePeriod < 0 {
 		errs = append(errs, "reconciliation.stale_grace_period: must not be negative")

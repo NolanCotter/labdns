@@ -6,15 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/NolanCotter/labdns/internal/dns"
 	"github.com/NolanCotter/labdns/internal/records"
 	"github.com/NolanCotter/labdns/internal/secrets"
+	"github.com/google/uuid"
 )
 
 type Provider struct {
@@ -113,13 +114,17 @@ func (p *Provider) recordsForZone(ctx context.Context, zone string) ([]dns.DNSRe
 func rdataValue(t dns.RecordType, r map[string]any) string {
 	switch t {
 	case dns.RecordA, dns.RecordAAAA:
-		return text(r["ipAddress"])
+		s := text(r["ipAddress"])
+		if ip, e := netip.ParseAddr(s); e == nil {
+			return ip.String()
+		}
+		return s
 	case dns.RecordCNAME:
-		return text(r["cname"])
+		return strings.TrimSuffix(text(r["cname"]), ".")
 	case dns.RecordPTR:
-		return text(r["ptrName"])
+		return strings.TrimSuffix(text(r["ptrName"]), ".")
 	case dns.RecordSRV:
-		return fmt.Sprintf("%d %d %d %s", number(r["priority"]), number(r["weight"]), number(r["port"]), text(r["target"]))
+		return fmt.Sprintf("%d %d %d %s", number(r["priority"]), number(r["weight"]), number(r["port"]), strings.TrimSuffix(text(r["target"]), "."))
 	case dns.RecordTXT:
 		if v, ok := r["text"].([]any); ok {
 			parts := make([]string, 0, len(v))
@@ -217,21 +222,40 @@ func (p *Provider) remove(ctx context.Context, r dns.DNSRecord) error {
 	return p.call(ctx, "/api/zones/records/delete", q, &res)
 }
 func (p *Provider) zoneFor(r dns.DNSRecord) string {
-	if p.Zone != "" {
-		return p.Zone
+	// The record's own zone wins: PTR records live in the reverse zone
+	// (e.g. in-addr.arpa), not in the configured forward zone.
+	if z := strings.TrimSuffix(r.Zone, "."); z != "" {
+		return z
 	}
-	return strings.TrimSuffix(r.Zone, ".")
+	return p.Zone
 }
 func (p *Provider) Verify(ctx context.Context, desired []dns.DesiredRecord) ([]dns.CheckResult, error) {
-	existing, e := p.ListRecords(ctx, "")
-	if e != nil {
-		return nil, e
+	// Desired records may span zones (forward + PTR reverse zones):
+	// list each distinct zone once instead of only the configured zone.
+	byZone := map[string][]dns.DNSRecord{}
+	for _, d := range desired {
+		z := strings.TrimSuffix(d.Zone, ".")
+		if z == "" {
+			z = p.Zone
+		}
+		if _, ok := byZone[z]; ok {
+			continue
+		}
+		recs, e := p.ListRecords(ctx, z)
+		if e != nil {
+			return nil, e
+		}
+		byZone[z] = recs
 	}
 	out := make([]dns.CheckResult, 0, len(desired))
 	for _, d := range desired {
+		z := strings.TrimSuffix(d.Zone, ".")
+		if z == "" {
+			z = p.Zone
+		}
 		status, evidence := dns.CheckFail, "record absent"
-		for _, r := range existing {
-			if strings.EqualFold(r.Name, d.Name) && r.Type == d.Type && r.Value == d.Value {
+		for _, r := range byZone[z] {
+			if strings.EqualFold(r.Name, d.Name) && r.Type == d.Type && strings.EqualFold(strings.TrimSuffix(r.Value, "."), strings.TrimSuffix(d.Value, ".")) {
 				status, evidence = dns.CheckPass, "Technitium contains expected record"
 				break
 			}

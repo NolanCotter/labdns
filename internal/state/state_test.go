@@ -68,6 +68,46 @@ func TestManagedRecordLifecycle(t *testing.T) {
 	}
 }
 
+func TestManagedCanonicalizationAndMarkMissingStale(t *testing.T) {
+	s := open(t)
+	if e := s.MarkManaged("pihole", "Home.Arpa.", "App.Home.Arpa.", "a", "10.0.0.1", "svc"); e != nil {
+		t.Fatal(e)
+	}
+	ok, e := s.IsManaged("pihole", "home.arpa", "app.home.arpa", "A")
+	if e != nil || !ok {
+		t.Fatalf("canonical lookup managed=%v err=%v", ok, e)
+	}
+	list, _ := s.ListManaged("pihole")
+	if len(list) != 1 || list[0].Zone != "home.arpa" || list[0].Name != "app.home.arpa" || list[0].Type != "A" {
+		t.Fatalf("stored row not canonical: %#v", list)
+	}
+	// MarkMissingStale marks the managed record stale but must not record
+	// ownership for the (unmanaged) desired record passed in.
+	now := time.Now().UTC()
+	desired := []dns.DesiredRecord{{Zone: "home.arpa", Name: "other.home.arpa", Type: dns.RecordA, Value: "10.0.0.9", ServiceID: "svc2"}}
+	if e := s.MarkMissingStale("pihole", desired, now); e != nil {
+		t.Fatal(e)
+	}
+	ok, _ = s.IsManaged("pihole", "home.arpa", "app.home.arpa", "A")
+	if !ok {
+		t.Fatal("managed record lost")
+	}
+	ok, _ = s.IsManaged("pihole", "home.arpa", "other.home.arpa", "A")
+	if ok {
+		t.Fatal("MarkMissingStale must not adopt desired records")
+	}
+	stale, e := s.StaleRecords("pihole", now.Add(time.Second))
+	if e != nil || len(stale) != 1 || stale[0].Name != "app.home.arpa" {
+		t.Fatalf("stale=%#v err=%v", stale, e)
+	}
+	if e := s.RemoveManaged("pihole", "HOME.ARPA", "APP.HOME.ARPA.", "a"); e != nil {
+		t.Fatal(e)
+	}
+	if ok, _ = s.IsManaged("pihole", "home.arpa", "app.home.arpa", "A"); ok {
+		t.Fatal("canonical remove failed")
+	}
+}
+
 func TestTransactionsAndAudit(t *testing.T) {
 	s := open(t)
 	if e := s.BeginTransaction("tx1"); e != nil {

@@ -62,83 +62,83 @@ const (
 )
 
 type ServicePort struct {
-	Port      uint16 `json:"port"`
-	Protocol  string `json:"protocol"`
-	Published bool   `json:"published"`
+	Port      uint16 `json:"port" yaml:"port"`
+	Protocol  string `json:"protocol" yaml:"protocol"`
+	Published bool   `json:"published" yaml:"published"`
 }
 type Service struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	Source          ServiceSource     `json:"source"`
-	HostID          string            `json:"host_id"`
-	IPv4Addresses   []netip.Addr      `json:"ipv4_addresses"`
-	IPv6Addresses   []netip.Addr      `json:"ipv6_addresses"`
-	Ports           []ServicePort     `json:"ports"`
-	ContainerID     string            `json:"container_id,omitempty"`
-	ComposeProject  string            `json:"compose_project,omitempty"`
-	ComposeService  string            `json:"compose_service,omitempty"`
-	Labels          map[string]string `json:"labels,omitempty"`
-	SuggestedNames  []string          `json:"suggested_names,omitempty"`
-	ExistingRecords []DNSRecord       `json:"existing_records,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
+	ID              string            `json:"id" yaml:"id"`
+	Name            string            `json:"name" yaml:"name"`
+	Source          ServiceSource     `json:"source" yaml:"source"`
+	HostID          string            `json:"host_id" yaml:"host_id"`
+	IPv4Addresses   []netip.Addr      `json:"ipv4_addresses" yaml:"ipv4_addresses"`
+	IPv6Addresses   []netip.Addr      `json:"ipv6_addresses" yaml:"ipv6_addresses"`
+	Ports           []ServicePort     `json:"ports" yaml:"ports"`
+	ContainerID     string            `json:"container_id,omitempty" yaml:"container_id"`
+	ComposeProject  string            `json:"compose_project,omitempty" yaml:"compose_project"`
+	ComposeService  string            `json:"compose_service,omitempty" yaml:"compose_service"`
+	Labels          map[string]string `json:"labels,omitempty" yaml:"labels"`
+	SuggestedNames  []string          `json:"suggested_names,omitempty" yaml:"suggested_names"`
+	ExistingRecords []DNSRecord       `json:"existing_records,omitempty" yaml:"existing_records"`
+	Metadata        map[string]string `json:"metadata,omitempty" yaml:"metadata"`
 }
 type Host struct {
-	ID            string       `json:"id"`
-	Name          string       `json:"name"`
-	IPv4Addresses []netip.Addr `json:"ipv4_addresses"`
-	IPv6Addresses []netip.Addr `json:"ipv6_addresses"`
-	MACAddress    string       `json:"mac_address,omitempty"`
-	Source        HostSource   `json:"source"`
-	LastSeen      time.Time    `json:"last_seen"`
+	ID            string       `json:"id" yaml:"id"`
+	Name          string       `json:"name" yaml:"name"`
+	IPv4Addresses []netip.Addr `json:"ipv4_addresses" yaml:"ipv4_addresses"`
+	IPv6Addresses []netip.Addr `json:"ipv6_addresses" yaml:"ipv6_addresses"`
+	MACAddress    string       `json:"mac_address,omitempty" yaml:"mac_address"`
+	Source        HostSource   `json:"source" yaml:"source"`
+	LastSeen      time.Time    `json:"last_seen" yaml:"last_seen"`
 }
 type DNSRecord struct {
-	ID         string            `json:"id"`
-	ProviderID string            `json:"provider_id"`
-	Zone       string            `json:"zone"`
-	Name       string            `json:"name"`
-	Type       RecordType        `json:"type"`
-	Value      string            `json:"value"`
-	TTL        time.Duration     `json:"ttl"`
-	Managed    bool              `json:"managed"`
-	SourceID   string            `json:"source_id,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
+	ID         string            `json:"id" yaml:"id"`
+	ProviderID string            `json:"provider_id" yaml:"provider_id"`
+	Zone       string            `json:"zone" yaml:"zone"`
+	Name       string            `json:"name" yaml:"name"`
+	Type       RecordType        `json:"type" yaml:"type"`
+	Value      string            `json:"value" yaml:"value"`
+	TTL        time.Duration     `json:"ttl" yaml:"ttl"`
+	Managed    bool              `json:"managed" yaml:"managed"`
+	SourceID   string            `json:"source_id,omitempty" yaml:"source_id"`
+	Metadata   map[string]string `json:"metadata,omitempty" yaml:"metadata"`
 }
 type DesiredRecord struct {
-	ServiceID string        `json:"service_id"`
-	Zone      string        `json:"zone"`
-	Name      string        `json:"name"`
-	Type      RecordType    `json:"type"`
-	Value     string        `json:"value"`
-	TTL       time.Duration `json:"ttl"`
+	ServiceID string        `json:"service_id" yaml:"service_id"`
+	Zone      string        `json:"zone" yaml:"zone"`
+	Name      string        `json:"name" yaml:"name"`
+	Type      RecordType    `json:"type" yaml:"type"`
+	Value     string        `json:"value" yaml:"value"`
+	TTL       time.Duration `json:"ttl" yaml:"ttl"`
 }
 type Change struct {
-	ID          string     `json:"id"`
-	Type        ChangeType `json:"type"`
-	Record      DNSRecord  `json:"record"`
-	Previous    *DNSRecord `json:"previous,omitempty"`
-	Reason      string     `json:"reason"`
-	Destructive bool       `json:"destructive"`
+	ID          string     `json:"id" yaml:"id"`
+	Type        ChangeType `json:"type" yaml:"type"`
+	Record      DNSRecord  `json:"record" yaml:"record"`
+	Previous    *DNSRecord `json:"previous,omitempty" yaml:"previous"`
+	Reason      string     `json:"reason" yaml:"reason"`
+	Destructive bool       `json:"destructive" yaml:"destructive"`
 }
 type AppliedChange struct {
-	Change            Change    `json:"change"`
-	ProviderReference string    `json:"provider_reference,omitempty"`
-	AppliedAt         time.Time `json:"applied_at"`
+	Change            Change    `json:"change" yaml:"change"`
+	ProviderReference string    `json:"provider_reference,omitempty" yaml:"provider_reference"`
+	AppliedAt         time.Time `json:"applied_at" yaml:"applied_at"`
 }
 type CheckResult struct {
-	ID             string        `json:"id"`
-	Name           string        `json:"name"`
-	Target         string        `json:"target"`
-	Status         CheckStatus   `json:"status"`
-	Severity       Severity      `json:"severity"`
-	Evidence       string        `json:"evidence"`
-	Recommendation string        `json:"recommendation,omitempty"`
-	Duration       time.Duration `json:"duration"`
+	ID             string        `json:"id" yaml:"id"`
+	Name           string        `json:"name" yaml:"name"`
+	Target         string        `json:"target" yaml:"target"`
+	Status         CheckStatus   `json:"status" yaml:"status"`
+	Severity       Severity      `json:"severity" yaml:"severity"`
+	Evidence       string        `json:"evidence" yaml:"evidence"`
+	Recommendation string        `json:"recommendation,omitempty" yaml:"recommendation"`
+	Duration       time.Duration `json:"duration" yaml:"duration"`
 }
 type ProviderInstance struct {
-	ID       string            `json:"id"`
-	BaseURL  string            `json:"base_url"`
-	Version  string            `json:"version,omitempty"`
-	Metadata map[string]string `json:"metadata,omitempty"`
+	ID       string            `json:"id" yaml:"id"`
+	BaseURL  string            `json:"base_url" yaml:"base_url"`
+	Version  string            `json:"version,omitempty" yaml:"version"`
+	Metadata map[string]string `json:"metadata,omitempty" yaml:"metadata"`
 }
 type SecretRef string
 type Capabilities struct {

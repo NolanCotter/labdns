@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/NolanCotter/labdns/internal/dns"
 	"github.com/NolanCotter/labdns/internal/records"
 	"github.com/NolanCotter/labdns/internal/secrets"
+	"github.com/google/uuid"
 )
 
 type Provider struct {
@@ -79,13 +79,20 @@ func (p *Provider) ListRecords(ctx context.Context, zone string) ([]dns.DNSRecor
 	out := []dns.DNSRecord{}
 	for _, item := range items {
 		name := strings.TrimSuffix(strings.ToLower(item.Domain), ".")
-		if name == "" || item.Answer == "" {
+		answer := strings.TrimSpace(item.Answer)
+		if name == "" || answer == "" {
 			continue
 		}
 		if zone != "" && !strings.HasSuffix(name, "."+strings.TrimSuffix(strings.ToLower(zone), ".")) && name != strings.TrimSuffix(strings.ToLower(zone), ".") {
 			continue
 		}
-		out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: name, Type: recordType(item.Answer), Value: item.Answer, TTL: 0, Managed: false})
+		value := answer
+		if ip, e := netip.ParseAddr(answer); e == nil {
+			value = ip.String()
+		} else {
+			value = strings.TrimSuffix(answer, ".")
+		}
+		out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: name, Type: recordType(answer), Value: value, TTL: 0, Managed: false})
 	}
 	return out, nil
 }

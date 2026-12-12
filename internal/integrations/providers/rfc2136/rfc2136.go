@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/NolanCotter/labdns/internal/dns"
 	"github.com/NolanCotter/labdns/internal/records"
 	"github.com/NolanCotter/labdns/internal/secrets"
+	"github.com/google/uuid"
 	mdns "github.com/miekg/dns"
 )
 
@@ -142,8 +142,8 @@ func toRR(r dns.DNSRecord) (mdns.RR, error) {
 		pri, e1 := strconv.Atoi(f[0])
 		weight, e2 := strconv.Atoi(f[1])
 		port, e3 := strconv.Atoi(f[2])
-		if e1 != nil || e2 != nil || e3 != nil {
-			return nil, fmt.Errorf("invalid SRV value %q", r.Value)
+		if e1 != nil || e2 != nil || e3 != nil || pri < 0 || pri > 65535 || weight < 0 || weight > 65535 || port < 0 || port > 65535 {
+			return nil, fmt.Errorf("invalid SRV value %q; want priority weight port target with ports in 0..65535", r.Value)
 		}
 		return &mdns.SRV{Hdr: h, Priority: uint16(pri), Weight: uint16(weight), Port: uint16(port), Target: mdns.Fqdn(f[3])}, nil
 	case dns.RecordTXT:
@@ -233,15 +233,32 @@ func (p *Provider) mutate(ctx context.Context, c dns.Change) error {
 	return nil
 }
 func (p *Provider) Verify(ctx context.Context, desired []dns.DesiredRecord) ([]dns.CheckResult, error) {
-	existing, e := p.ListRecords(ctx, p.Zone)
-	if e != nil {
-		return nil, e
+	// Desired records may span zones (forward + PTR reverse zones):
+	// AXFR each distinct zone once instead of only the configured zone.
+	byZone := map[string][]dns.DNSRecord{}
+	for _, d := range desired {
+		z := strings.TrimSuffix(d.Zone, ".")
+		if z == "" {
+			z = p.Zone
+		}
+		if _, ok := byZone[z]; ok {
+			continue
+		}
+		recs, e := p.ListRecords(ctx, z)
+		if e != nil {
+			return nil, e
+		}
+		byZone[z] = recs
 	}
 	out := make([]dns.CheckResult, 0, len(desired))
 	for _, d := range desired {
+		z := strings.TrimSuffix(d.Zone, ".")
+		if z == "" {
+			z = p.Zone
+		}
 		status, evidence := dns.CheckFail, "record absent"
-		for _, r := range existing {
-			if strings.EqualFold(r.Name, d.Name) && r.Type == d.Type && r.Value == d.Value {
+		for _, r := range byZone[z] {
+			if strings.EqualFold(r.Name, d.Name) && r.Type == d.Type && strings.EqualFold(strings.TrimSuffix(r.Value, "."), strings.TrimSuffix(d.Value, ".")) {
 				status, evidence = dns.CheckPass, "RFC2136 zone contains expected record"
 				break
 			}

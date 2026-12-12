@@ -1,5 +1,17 @@
 # Provider interface
 
-Providers expose detection, validation, capabilities, listing, planning, apply, verification, and rollback through `internal/dns.Provider`. The initial implementation is Pi-hole custom DNS records. It supports A records through Pi-hole's supported HTTP endpoint; CNAME/AAAA capability is advertised only where an instance adapter is extended and tested.
+Providers expose detection, validation, capabilities, listing, planning, apply, verification, and rollback through `internal/dns.Provider`. No provider name conditionals are permitted outside provider construction in `internal/app`.
 
-AdGuard Home, Technitium, RFC2136, and hosts-file implementations are planned providers, not current supported features.
+Supported adapters and record types:
+
+| Provider | Types | Notes |
+| --- | --- | --- |
+| Pi-hole (`pihole`) | A, AAAA | Custom DNS via the HTTP admin API. Planning rejects other types. |
+| AdGuard Home (`adguard`) | A, AAAA, CNAME | Rewrites API; basic auth from the configured secret reference. |
+| Technitium (`technitium`) | A, AAAA, CNAME, PTR, SRV, TXT | Zone-aware: each record is added to its own zone, so PTR records land in the reverse zone. |
+| RFC 2136 (`rfc2136`) | A, AAAA, CNAME, PTR, SRV, TXT | Dynamic updates with optional TSIG; listing uses AXFR. Updates are single-message (atomic per record). |
+| Hosts file (`hostsfile`) | A, AAAA | Managed block appended/updated in place; unmanaged lines and sibling names on shared lines are preserved. Lines whose first field is not an IP are ignored. |
+
+Capability advertisements gate planning: `labdns doctor` reports a critical failure when an enabled `domain.create_*` record type is unsupported by the configured provider, and each provider's `Plan` rejects unsupported desired types before any mutation.
+
+All adapters are covered by mock HTTP/DNS fixture tests with synthetic data. Live end-to-end verification against real Pi-hole/AdGuard Home instances remains outstanding (see TODO.md).

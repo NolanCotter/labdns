@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NolanCotter/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/records"
 	"github.com/google/uuid"
-	"github.com/labdns/labdns/internal/dns"
-	"github.com/labdns/labdns/internal/records"
 )
 
 type Provider struct {
@@ -65,8 +65,14 @@ func (p *Provider) ListRecords(_ context.Context, zone string) ([]dns.DNSRecord,
 		if en.Raw != "" {
 			continue
 		}
+		// A hosts line whose first field is not an IP is not a DNS
+		// record; never invent an A record from arbitrary text.
+		ip, err := netip.ParseAddr(en.IP)
+		if err != nil {
+			continue
+		}
 		t := dns.RecordA
-		if ip, err := netip.ParseAddr(en.IP); err == nil && ip.Is6() {
+		if ip.Is6() {
 			t = dns.RecordAAAA
 		}
 		for _, name := range en.Names {
@@ -74,7 +80,7 @@ func (p *Provider) ListRecords(_ context.Context, zone string) ([]dns.DNSRecord,
 			if z != "" && n != z && !strings.HasSuffix(n, "."+z) {
 				continue
 			}
-			out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: n, Type: t, Value: en.IP, TTL: 0, Managed: en.Managed, SourceID: en.ServiceID})
+			out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: n, Type: t, Value: ip.String(), TTL: 0, Managed: en.Managed, SourceID: en.ServiceID})
 		}
 	}
 	return out, nil
@@ -142,12 +148,32 @@ func removeEntry(entries []entry, name, value string) []entry {
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
 	out := entries[:0]
 	for _, en := range entries {
-		if en.Raw == "" && en.IP == value && containsName(en.Names, name) {
-			continue
+		if en.Raw == "" && sameIP(en.IP, value) && containsName(en.Names, name) {
+			remaining := make([]string, 0, len(en.Names))
+			for _, n := range en.Names {
+				if strings.TrimSuffix(strings.ToLower(n), ".") != name {
+					remaining = append(remaining, n)
+				}
+			}
+			if len(remaining) == 0 {
+				continue
+			}
+			en.Names = remaining
 		}
 		out = append(out, en)
 	}
 	return out
+}
+
+// sameIP compares address text semantically when both sides parse, so an
+// expanded IPv6 form in the file still matches the canonical desired form.
+func sameIP(a, b string) bool {
+	pa, ea := netip.ParseAddr(a)
+	pb, eb := netip.ParseAddr(b)
+	if ea == nil && eb == nil {
+		return pa.String() == pb.String()
+	}
+	return a == b
 }
 func containsName(names []string, name string) bool {
 	for _, n := range names {

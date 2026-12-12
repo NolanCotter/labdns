@@ -30,14 +30,20 @@ func TestDirectPassAndFail(t *testing.T) {
 		if q.Name == "app.home.arpa." && q.Qtype == mdns.TypeA {
 			m.Answer = append(m.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: q.Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60}, A: net.ParseIP("10.0.0.5")})
 		}
+		if q.Name == "prefix.home.arpa." && q.Qtype == mdns.TypeA {
+			m.Answer = append(m.Answer, &mdns.A{Hdr: mdns.RR_Header{Name: q.Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60}, A: net.ParseIP("10.0.0.55")})
+		}
 		_ = w.WriteMsg(m)
 	})
 	desired := []dns.DesiredRecord{
 		{Name: "app.home.arpa", Type: dns.RecordA, Value: "10.0.0.5"},
 		{Name: "missing.home.arpa", Type: dns.RecordA, Value: "10.0.0.6"},
+		// Answer is 10.0.0.55: substring matching would falsely pass
+		// the desired prefix 10.0.0.5.
+		{Name: "prefix.home.arpa", Type: dns.RecordA, Value: "10.0.0.5"},
 	}
 	got := Direct(context.Background(), addr, desired, time.Second)
-	if len(got) != 2 || got[0].Status != dns.CheckPass || got[1].Status != dns.CheckFail {
+	if len(got) != 3 || got[0].Status != dns.CheckPass || got[1].Status != dns.CheckFail || got[2].Status != dns.CheckFail {
 		t.Fatalf("results=%#v", got)
 	}
 	if got[0].Duration <= 0 {
@@ -56,6 +62,32 @@ func TestDirectHandlesQueryErrors(t *testing.T) {
 	got := Direct(context.Background(), "127.0.0.1:1", []dns.DesiredRecord{{Name: "a", Type: dns.RecordA, Value: "10.0.0.1"}}, 50*time.Millisecond)
 	if len(got) != 1 || got[0].Status != dns.CheckFail {
 		t.Fatalf("results=%#v", got)
+	}
+}
+
+func TestAnswerMatchesExactValues(t *testing.T) {
+	hdr := func(typ uint16) mdns.RR_Header {
+		return mdns.RR_Header{Name: "x.home.arpa.", Rrtype: typ, Class: mdns.ClassINET, Ttl: 60}
+	}
+	cases := []struct {
+		rr   mdns.RR
+		want dns.DesiredRecord
+		ok   bool
+	}{
+		{&mdns.A{Hdr: hdr(mdns.TypeA), A: net.ParseIP("10.0.0.55")}, dns.DesiredRecord{Type: dns.RecordA, Value: "10.0.0.5"}, false},
+		{&mdns.A{Hdr: hdr(mdns.TypeA), A: net.ParseIP("10.0.0.5")}, dns.DesiredRecord{Type: dns.RecordA, Value: "10.0.0.5"}, true},
+		{&mdns.CNAME{Hdr: hdr(mdns.TypeCNAME), Target: "App.Home.Arpa."}, dns.DesiredRecord{Type: dns.RecordCNAME, Value: "app.home.arpa"}, true},
+		{&mdns.PTR{Hdr: hdr(mdns.TypePTR), Ptr: "app.home.arpa."}, dns.DesiredRecord{Type: dns.RecordPTR, Value: "other.home.arpa"}, false},
+		{&mdns.SRV{Hdr: hdr(mdns.TypeSRV), Priority: 0, Weight: 5, Port: 8080, Target: "app.home.arpa."}, dns.DesiredRecord{Type: dns.RecordSRV, Value: "0 5 8080 app.home.arpa"}, true},
+		{&mdns.SRV{Hdr: hdr(mdns.TypeSRV), Priority: 0, Weight: 5, Port: 8080, Target: "app.home.arpa."}, dns.DesiredRecord{Type: dns.RecordSRV, Value: "0 5 8080 other.home.arpa"}, false},
+		{&mdns.TXT{Hdr: hdr(mdns.TypeTXT), Txt: []string{"managed-by=labdns"}}, dns.DesiredRecord{Type: dns.RecordTXT, Value: "managed-by=labdns"}, true},
+		{&mdns.TXT{Hdr: hdr(mdns.TypeTXT), Txt: []string{"managed-by=labdns"}}, dns.DesiredRecord{Type: dns.RecordTXT, Value: "managed"}, false},
+		{&mdns.A{Hdr: hdr(mdns.TypeA), A: net.ParseIP("10.0.0.5")}, dns.DesiredRecord{Type: dns.RecordAAAA, Value: "10.0.0.5"}, false},
+	}
+	for i, tc := range cases {
+		if got := answerMatches(tc.rr, tc.want); got != tc.ok {
+			t.Fatalf("case %d: answerMatches(%v, %#v)=%v want %v", i, tc.rr, tc.want, got, tc.ok)
+		}
 	}
 }
 

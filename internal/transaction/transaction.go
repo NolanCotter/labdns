@@ -3,16 +3,16 @@ package transaction
 import (
 	"context"
 	"fmt"
-	"github.com/google/uuid"
 	"github.com/NolanCotter/labdns/internal/dns"
 	"github.com/NolanCotter/labdns/internal/state"
+	"github.com/google/uuid"
 )
 
 type Result struct {
-	ID           string              `json:"id"`
-	Applied      []dns.AppliedChange `json:"applied"`
-	Verification []dns.CheckResult   `json:"verification"`
-	RolledBack   bool                `json:"rolled_back"`
+	ID           string              `json:"id" yaml:"id"`
+	Applied      []dns.AppliedChange `json:"applied" yaml:"applied"`
+	Verification []dns.CheckResult   `json:"verification" yaml:"verification"`
+	RolledBack   bool                `json:"rolled_back" yaml:"rolled_back"`
 }
 
 func Apply(ctx context.Context, s *state.Store, p dns.Provider, changes []dns.Change, desired []dns.DesiredRecord, verify func(context.Context, []dns.DesiredRecord) []dns.CheckResult) (Result, error) {

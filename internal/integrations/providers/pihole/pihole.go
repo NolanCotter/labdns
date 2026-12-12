@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/NolanCotter/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/records"
+	"github.com/NolanCotter/labdns/internal/secrets"
 	"github.com/google/uuid"
-	"github.com/labdns/labdns/internal/dns"
-	"github.com/labdns/labdns/internal/records"
-	"github.com/labdns/labdns/internal/secrets"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -55,7 +56,7 @@ func (p *Provider) Validate(ctx context.Context, _ dns.ProviderInstance, credent
 	return nil
 }
 func (p *Provider) Capabilities(context.Context, dns.ProviderInstance) (dns.Capabilities, error) {
-	return dns.Capabilities{SupportsA: true}, nil
+	return dns.Capabilities{SupportsA: true, SupportsAAAA: true}, nil
 }
 func (p *Provider) ListRecords(ctx context.Context, zone string) ([]dns.DNSRecord, error) {
 	r, e := p.request(ctx, http.MethodGet, "/admin/api.php?customdns", nil)
@@ -87,14 +88,31 @@ func (p *Provider) ListRecords(ctx context.Context, zone string) ([]dns.DNSRecor
 		if name == "" || value == "" {
 			continue
 		}
-		if zone != "" && !strings.HasSuffix(strings.TrimSuffix(name, "."), strings.TrimSuffix(zone, ".")) {
+		name = strings.TrimSuffix(strings.ToLower(name), ".")
+		z := strings.TrimSuffix(strings.ToLower(zone), ".")
+		if z != "" && name != z && !strings.HasSuffix(strings.ToLower(name), "."+z) {
 			continue
 		}
-		out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: strings.TrimSuffix(name, "."), Type: dns.RecordA, Value: value, TTL: 0, Managed: false})
+		ip, e := netip.ParseAddr(value)
+		if e != nil {
+			continue
+		}
+		t := dns.RecordAAAA
+		if ip.Is4() {
+			t = dns.RecordA
+		} else if !ip.Is6() {
+			continue
+		}
+		out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: name, Type: t, Value: ip.String(), TTL: 0, Managed: false})
 	}
 	return out, nil
 }
 func (p *Provider) Plan(ctx context.Context, d []dns.DesiredRecord, e []dns.DNSRecord) ([]dns.Change, error) {
+	for _, r := range d {
+		if r.Type != dns.RecordA && r.Type != dns.RecordAAAA {
+			return nil, fmt.Errorf("Pi-hole custom DNS does not support %s records", r.Type)
+		}
+	}
 	return records.Plan(ctx, d, e)
 }
 func (p *Provider) Apply(ctx context.Context, changes []dns.Change) ([]dns.AppliedChange, error) {

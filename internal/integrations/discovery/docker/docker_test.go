@@ -17,7 +17,7 @@ func newServer(t *testing.T) *httptest.Server {
 			PrivatePort uint16 `json:"PrivatePort"`
 			PublicPort  uint16 `json:"PublicPort"`
 			Type        string `json:"Type"`
-		}{{PrivatePort: 8080, PublicPort: 8080, Type: "tcp"}}},
+		}{{PrivatePort: 8080, PublicPort: 18080, Type: "tcp"}}},
 		{ID: "two", Names: []string{"/host"}},
 		{ID: "three", Names: []string{"/internal"}, Labels: map[string]string{"com.docker.compose.project": "lab"}},
 	}
@@ -69,6 +69,11 @@ func TestDiscover(t *testing.T) {
 	if services[0].IPv4Addresses[0].String() != "10.0.0.20" || services[0].IPv6Addresses[0].String() != "fd00::20" {
 		t.Fatalf("host addresses = %#v", services[0])
 	}
+	// Published ports are recorded at their public (LAN-reachable) value so
+	// SRV records point at the port clients can actually dial.
+	if len(services[0].Ports) != 1 || services[0].Ports[0].Port != 18080 || !services[0].Ports[0].Published {
+		t.Fatalf("ports = %#v", services[0].Ports)
+	}
 	if services[1].Metadata["address_class"] != "host-network" {
 		t.Fatalf("host service = %#v", services[1])
 	}
@@ -80,6 +85,17 @@ func TestDiscover(t *testing.T) {
 	}
 	if services[2].ComposeProject != "lab" {
 		t.Fatalf("compose project = %#v", services[2])
+	}
+}
+
+func TestDiscoverViaTCPStringSocket(t *testing.T) {
+	srv := newServer(t)
+	// No BaseURL/Client override: the tcp:// socket must be used as the
+	// Engine endpoint rather than ignored for a placeholder host.
+	d := Discoverer{Socket: "tcp://" + strings.TrimPrefix(srv.URL, "http://")}
+	services, e := d.Discover(context.Background())
+	if e != nil || len(services) != 3 {
+		t.Fatalf("tcp discovery=%#v err=%v", services, e)
 	}
 }
 

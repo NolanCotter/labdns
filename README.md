@@ -1,15 +1,15 @@
 # LabDNS
 
-LabDNS discovers homelab services and safely reconciles readable internal DNS names. The initial release slice is Docker discovery → Pi-hole A records → direct DNS verification → transactional rollback.
+LabDNS discovers homelab services and safely reconciles readable internal DNS names: Docker discovery → planning → provider records → direct DNS verification → transactional rollback.
 
-LabDNS manages DNS records; it does **not** create reverse-proxy routes or TLS certificates. A Docker bridge address is generally not routable by LAN clients, so LabDNS only proposes host-published or host-network services. It will not overwrite unmanaged records without explicit adoption, and automatic stale deletion is disabled by design. `home.arpa` is the default because `.local` is reserved for multicast DNS.
+LabDNS manages DNS records; it does **not** create reverse-proxy routes or TLS certificates. A Docker bridge address is generally not routable by LAN clients, so LabDNS only proposes host-published or host-network services. It will not overwrite unmanaged records without explicit adoption, and automatic stale deletion is disabled unless `reconciliation.automatic_deletes` is explicitly enabled. `home.arpa` is the default because `.local` is reserved for multicast DNS.
 
 ## Quick start
 
 ```sh
 go build -o labdns ./cmd/labdns
 ./labdns init
-# Edit labdns.yaml: configure the Pi-hole URL, secret reference, host LAN address, and DNS server.
+# Edit labdns.yaml: configure the provider, secret reference, host LAN address, and DNS server.
 export LABDNS_PIHOLE_TOKEN='…'
 ./labdns discover
 ./labdns plan
@@ -22,23 +22,43 @@ Non-interactive runs require an explicit approval:
 labdns apply --config ./labdns.yaml --non-interactive --approve --json
 ```
 
-Use `labdns tui` for the current read-only dashboard shell. CLI and TUI share the same configuration and application layer.
+Use `labdns tui` for the interactive dashboard (discover, plan, apply the shown plan, doctor). CLI and TUI share the same configuration and application layer.
+
+## Providers and records
+
+`labdns providers` lists the adapters compiled into the binary:
+
+| Provider type | Adapter record types |
+| --- | --- |
+| `pihole` | A, AAAA |
+| `adguard` | A, AAAA, CNAME |
+| `technitium` | A, AAAA, CNAME, PTR, SRV, TXT |
+| `rfc2136` | A, AAAA, CNAME, PTR, SRV, TXT |
+| `hostsfile` | A, AAAA |
+
+The application layer generates A (`domain.create_ipv4`), AAAA (`create_ipv6`), TXT (`create_txt`), SRV (`create_srv`), and PTR (`create_ptr` with `domain.ptr_zone`) records when enabled. It does not currently generate CNAME records, even where an adapter supports them. `labdns doctor` fails when the configured provider cannot serve an enabled record type, and planning rejects unsupported types before anything is mutated. Note that a single `ptr_zone` is configured: IPv6 PTR records are only generated when that zone covers the `ip6.arpa` reverse tree.
+
+## Reconciliation, daemon, stale records
+
+`labdns daemon` runs periodic discover → plan → (apply) → (prune) passes honoring `reconciliation.automatic_updates` and `reconciliation.automatic_deletes`; `labdns daemon --once` runs a single pass. Services that disappear mark their positively managed records stale; after `reconciliation.stale_grace_period` they become eligible for deletion. Inspect with `labdns stale`, delete with `labdns prune --approve` (or `--dry-run` to preview). A quiet daemon tick only syncs stale marking — matching content alone never adopts a pre-existing unmanaged record; adoption is always explicit via `labdns adopt`.
+
+`labdns doctor` checks configuration, state integrity, provider detection/authentication/capabilities, and direct-DNS reachability. `labdns repair` interrupts stale running transactions and re-checks database integrity. State can be snapshotted with `labdns backup --output FILE` (refuses to overwrite) and exported with `labdns export` (JSON or YAML).
 
 ## Architecture
 
 ```text
 Docker Engine ──> discovery ──> naming + safe target selection ──> planner
                                                                │
-SQLite state <── audit/transaction <── Pi-hole provider <─────┘
+SQLite state <── audit/transaction <── DNS provider <──────────┘
                                        │
                          provider check + direct DNS query ───> verification
 ```
 
-Pi-hole custom-DNS records do not reliably carry arbitrary ownership tags, so LabDNS stores positive ownership in SQLite using provider, zone, name, and type. Matching content alone never means a record is managed.
+Pi-hole custom-DNS records do not reliably carry arbitrary ownership tags, so LabDNS stores positive ownership in SQLite using provider, zone, name, and type (canonicalized case-insensitively). Matching content alone never means a record is managed.
 
 ## Verification
 
-`apply` queries the configured DNS server after the provider mutation. Provider acceptance alone is not success. Configure `verification.direct_dns_server` as `host:port`; system-resolver and split-horizon diagnostics are planned work.
+`apply` queries the configured DNS server after the provider mutation and compares exact answer values per record type. Provider acceptance alone is not success. Configure `verification.direct_dns_server` as `host:port`; `labdns verify` re-checks the desired set against the provider. System-resolver and split-horizon diagnostics are planned work (`verification.system_resolver` is currently reserved and ignored).
 
 ## Development
 
@@ -50,4 +70,4 @@ go vet ./...
 go build ./cmd/labdns
 ```
 
-The Docker-based Pi-hole end-to-end suite, AdGuard Home adapter, daemon, stale-record handling, advanced record types, backup/export, and full operational TUI are deliberately tracked in `TODO.md` and are not yet represented as supported functionality.
+Provider adapters are covered by mock HTTP/DNS fixture tests using synthetic data only; no live DNS service is contacted. Remaining gaps — including a live Docker-based end-to-end suite against real Pi-hole/AdGuard instances, keyring secret storage (the resolver currently supports `env:NAME` only), and naming-template rendering (reserved config, currently ignored) — are tracked in [TODO.md](TODO.md).

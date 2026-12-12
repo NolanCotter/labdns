@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NolanCotter/labdns/internal/dns"
 	"github.com/google/uuid"
-	"github.com/labdns/labdns/internal/dns"
 )
 
 type Discoverer struct {
@@ -88,6 +88,12 @@ func (d Discoverer) client() (*http.Client, error) {
 }
 func (d Discoverer) get(ctx context.Context, c *http.Client, path string, out any) error {
 	base := d.BaseURL
+	if base == "" && strings.HasPrefix(d.Socket, "tcp://") {
+		// A tcp:// socket names the Engine endpoint directly; without
+		// this the request would go to the placeholder http://docker
+		// host and never reach the configured endpoint.
+		base = "http://" + strings.TrimPrefix(d.Socket, "tcp://")
+	}
 	if base == "" {
 		base = "http://docker"
 	}
@@ -117,7 +123,13 @@ func (d Discoverer) service(c summary, in inspect) dns.Service {
 	ports := []dns.ServicePort{}
 	published := false
 	for _, p := range c.Ports {
-		ports = append(ports, dns.ServicePort{Port: p.PrivatePort, Protocol: p.Type, Published: p.PublicPort != 0})
+		// LAN clients reach a published port, so record the public port
+		// when one exists; SRV records must point at the reachable port.
+		port := p.PrivatePort
+		if p.PublicPort != 0 {
+			port = p.PublicPort
+		}
+		ports = append(ports, dns.ServicePort{Port: port, Protocol: p.Type, Published: p.PublicPort != 0})
 		published = published || p.PublicPort != 0
 	}
 	v4 := []netip.Addr{}
