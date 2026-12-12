@@ -58,7 +58,7 @@ Pi-hole custom-DNS records do not reliably carry arbitrary ownership tags, so La
 
 ## Verification
 
-`apply` queries the configured DNS server after the provider mutation and compares exact answer values per record type. Provider acceptance alone is not success. Configure `verification.direct_dns_server` as `host:port`; `labdns verify` re-checks the desired set against the provider. System-resolver and split-horizon diagnostics are planned work (`verification.system_resolver` is currently reserved and ignored).
+`apply` queries the configured DNS server after the provider mutation and compares exact answer values per record type. Provider acceptance alone is not success. Configure `verification.direct_dns_server` as `host:port`; `labdns verify` re-checks the desired set against the provider. With `verification.system_resolver: true` (the default), the same desired set is also checked through the OS system resolver as a warn-only split-horizon diagnostic: divergence from the authoritative answer is reported but never rolls back a direct-verified apply.
 
 ## Development
 
@@ -70,4 +70,4 @@ go vet ./...
 go build ./cmd/labdns
 ```
 
-Provider adapters are covered by mock HTTP/DNS fixture tests using synthetic data only; no live DNS service is contacted. Remaining gaps — including a live Docker-based end-to-end suite against real Pi-hole/AdGuard instances, keyring secret storage (the resolver currently supports `env:NAME` only), and naming-template rendering (reserved config, currently ignored) — are tracked in [TODO.md](TODO.md).
+Provider adapters are covered by mock HTTP/DNS fixture tests using synthetic data only; no live DNS service is contacted. Secret references support `env:NAME`, `file:/path` (mode 0600 or stricter), and `keyring:NAME` (via `secret-tool`); naming templates (`naming.service_template`/`host_template`) are rendered by the naming engine. The remaining gap — a live Docker-based end-to-end suite against real Pi-hole/AdGuard instances — is tracked in [TODO.md](TODO.md).

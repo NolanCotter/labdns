@@ -1,6 +1,6 @@
 # Security model
 
-LabDNS validates zones and target addresses before planning. It rejects loopback, unspecified, multicast, and link-local configured target addresses. Network discovery is Docker-only; subnet scanning is not implemented and is never implicit. Secrets are referenced rather than stored in YAML. The current secret resolver supports `env:NAME` only; keyring and encrypted-file storage remain planned (see TODO.md).
+LabDNS validates zones and target addresses before planning. It rejects loopback, unspecified, multicast, and link-local configured target addresses. Network discovery is Docker-only; subnet scanning is not implemented and is never implicit. Secrets are referenced rather than stored in YAML. The secret resolver supports `env:NAME`, `file:/path` (rejects group/world-readable files; point it at encrypted storage for at-rest protection), and `keyring:NAME` via `secret-tool` (see TODO.md).
 
 Providers use bounded HTTP clients with timeouts, and LabDNS does not log secret values (`internal/secrets.Redact` fully redacts short secrets). Record updates and deletes require positive LabDNS ownership recorded in SQLite under a canonicalized (provider, zone, name, type) key; an existing record with matching content but no ownership row is a planning conflict that only explicit `labdns adopt` (or an user-approved apply of an identical record) can resolve — never a silent overwrite, and never a silent adoption on daemon ticks.
 
