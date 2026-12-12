@@ -34,6 +34,10 @@ type Domain struct {
 	PTRZone    string        `yaml:"ptr_zone,omitempty"`
 	CreateSRV  bool          `yaml:"create_srv"`
 	CreateTXT  bool          `yaml:"create_txt"`
+	// CreateCNAME generates CNAME aliases from the `labdns.cname`
+	// service label (comma-separated alias labels pointing at the
+	// service's primary name).
+	CreateCNAME bool `yaml:"create_cname,omitempty"`
 }
 type Credentials struct {
 	Username  string `yaml:"username,omitempty"`

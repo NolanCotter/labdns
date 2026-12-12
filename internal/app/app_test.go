@@ -217,6 +217,45 @@ func TestDesiredMultiPortSRV(t *testing.T) {
 	}
 }
 
+func TestDesiredCNAMEAliases(t *testing.T) {
+	a := newTestApp(t, newFake())
+	svc := webService()
+	svc.Labels = map[string]string{"labdns.cname": "www, Blog!, web"}
+	a.DiscoverOverride = func(context.Context) ([]dns.Service, error) {
+		return []dns.Service{svc}, nil
+	}
+	// Disabled by default: no CNAME desired records.
+	plan, e := a.CreatePlan(context.Background())
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, d := range plan.Desired {
+		if d.Type == dns.RecordCNAME {
+			t.Fatalf("unexpected CNAME with create_cname disabled: %#v", d)
+		}
+	}
+	a.Config.Domain.CreateCNAME = true
+	plan, e = a.CreatePlan(context.Background())
+	if e != nil {
+		t.Fatal(e)
+	}
+	got := map[string]string{}
+	for _, d := range plan.Desired {
+		if d.Type == dns.RecordCNAME {
+			got[d.Name] = d.Value
+		}
+	}
+	want := map[string]string{"www.home.arpa": "web.home.arpa", "blog.home.arpa": "web.home.arpa"}
+	if len(got) != len(want) {
+		t.Fatalf("cname set = %#v, want %#v; all=%#v", got, want, plan.Desired)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("cname[%q]=%q want %q", k, got[k], v)
+		}
+	}
+}
+
 func TestReverseNameV6(t *testing.T) {
 	got := reverseName(netip.MustParseAddr("fd00::20"))
 	want := "0.2" + strings.Repeat(".0", 28) + ".d.f.ip6.arpa"

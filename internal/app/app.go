@@ -202,6 +202,17 @@ func (a *App) Desired(services []dns.Service) ([]dns.DesiredRecord, error) {
 		if a.Config.Domain.CreateTXT && len(addresses) > 0 {
 			out = append(out, dns.DesiredRecord{ServiceID: s.ID, Zone: a.Config.Domain.Zone, Name: name, Type: dns.RecordTXT, Value: fmt.Sprintf("managed-by=labdns service=%s source=%s", name, s.Source), TTL: a.Config.Domain.DefaultTTL})
 		}
+		if a.Config.Domain.CreateCNAME && len(addresses) > 0 {
+			primaryLabel := strings.Split(name, ".")[0]
+			for _, alias := range cnameAliases(*s, primaryLabel) {
+				aliasName := alias + "." + strings.TrimSuffix(strings.ToLower(a.Config.Domain.Zone), ".")
+				if used[aliasName] {
+					return nil, fmt.Errorf("cname alias %s for service %s collides with another name", aliasName, s.ID)
+				}
+				used[aliasName] = true
+				out = append(out, dns.DesiredRecord{ServiceID: s.ID, Zone: a.Config.Domain.Zone, Name: aliasName, Type: dns.RecordCNAME, Value: name, TTL: a.Config.Domain.DefaultTTL})
+			}
+		}
 		if a.Config.Domain.CreateSRV {
 			for _, port := range srvPorts(*s, name, a.Config.Domain.Zone) {
 				out = append(out, dns.DesiredRecord{ServiceID: s.ID, Zone: a.Config.Domain.Zone, Name: port.name, Type: dns.RecordSRV, Value: port.value, TTL: a.Config.Domain.DefaultTTL})
@@ -260,6 +271,27 @@ func srvPorts(s dns.Service, target, zone string) []srvRecord {
 	return out
 }
 func isAddressType(t dns.RecordType) bool { return t == dns.RecordA || t == dns.RecordAAAA }
+
+// cnameAliases reads the `labdns.cname` service label: a comma-separated
+// list of alias labels that should CNAME to the service's primary name.
+func cnameAliases(s dns.Service, primaryLabel string) []string {
+	raw := strings.TrimSpace(s.Labels["labdns.cname"])
+	if raw == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		alias := naming.NormalizeLabel(part)
+		if alias == "" || alias == primaryLabel || seen[alias] {
+			continue
+		}
+		seen[alias] = true
+		out = append(out, alias)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // ptrZoneFor picks the reverse zone for an address. A custom configured
 // zone that suffix-matches the reverse name wins; the well-known roots
@@ -445,6 +477,9 @@ func missingCapabilities(c config.Config, caps dns.Capabilities) string {
 	}
 	if c.Domain.CreateTXT && !caps.SupportsTXT {
 		missing = append(missing, "TXT")
+	}
+	if c.Domain.CreateCNAME && !caps.SupportsCNAME {
+		missing = append(missing, "CNAME")
 	}
 	return strings.Join(missing, ", ")
 }
