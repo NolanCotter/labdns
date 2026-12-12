@@ -5,19 +5,19 @@
 - [x] AdGuard Home complete adapter (detect/validate/list/plan/apply/verify/rollback, basic-auth via secret ref), covered by mock-HTTP fixture tests.
 - [x] Daemon (`labdns daemon`, `--once` single pass), stale-record lifecycle (mark stale after discovery absence, grace period, prune only with approval/`automatic_deletes`), doctor and repair commands.
 - [x] Technitium, RFC2136 (optional TSIG) and hosts-file adapters, each with mock/synthetic fixture tests.
-- [x] Advanced records: AAAA, PTR (single configured `ptr_zone`), SRV and TXT generation behind `domain.create_*` flags, gated by provider capabilities in doctor/planning.
+- [x] Advanced records: AAAA, PTR (family-selected reverse zone, see below), SRV and TXT generation behind `domain.create_*` flags, gated by provider capabilities in doctor/planning.
 - [x] Operational TUI wired to the application layer (discover/plan/apply-shown-plan/doctor), backup/export commands, CI (fmt/vet/test/build) and GoReleaser release workflows.
 - [x] Safety hardening: exact-value direct-DNS verification (no substring matching), zone-boundary filtering on provider listings, invalid hosts-file lines ignored, RFC2136 SRV range validation, canonicalized ownership keys, and no silent adoption of unmanaged records on quiet daemon ticks.
 
 ## Remaining gaps
 
 - [ ] Live Docker-based end-to-end suite against real Pi-hole/AdGuard Home instances. Adapters are verified against mock HTTP fixtures with synthetic data only; no live DNS service has been exercised, and Pi-hole's auth transport against a live instance is unverified.
-- [ ] Secret storage beyond `env:NAME`: keyring/encrypted-file resolvers are planned (`internal/secrets` currently supports environment references only).
-- [ ] Naming templates: `naming.service_template`/`host_template` are reserved config and currently ignored; names are always `<label>.<zone>` with the configured collision strategy.
-- [ ] `verification.system_resolver` is reserved and ignored (no system-resolver or split-horizon diagnostics yet).
-- [ ] PTR generation covers only the single configured `ptr_zone`; with `ptr_zone: in-addr.arpa`, IPv6 PTR records are skipped rather than placed in `ip6.arpa`.
-- [ ] CNAME records are supported by the AdGuard/Technitium/RFC2136 adapters but the application layer never generates them (no config surface yet).
-- [ ] Multi-port SRV: only the first port per service/protocol produces an SRV record (records are keyed by name+type).
+- [x] Secret storage beyond `env:NAME`: `file:/path` (private file, mode 0600 or stricter required) and `keyring:NAME` (via `secret-tool`) resolvers in `internal/secrets`.
+- [x] Naming templates: `naming.service_template`/`host_template` are Go text/templates (`{{ .Service }}`, `{{ .Host }}`, `{{ .Zone }}`) rendered by the naming engine; rendered names must stay inside the configured zone.
+- [x] `verification.system_resolver`: system-resolver checks run alongside direct-DNS verification as warn-only split-horizon diagnostics (never rollback triggers), plus a doctor probe of the configured zone.
+- [x] PTR generation picks the reverse zone by address family: a custom `ptr_zone` suffix-match still wins, and the `in-addr.arpa`/`ip6.arpa` roots select each other so IPv6 PTR records land in `ip6.arpa`.
+- [x] CNAME generation: `domain.create_cname` plus the `labdns.cname` service label (comma-separated alias labels) produces CNAME aliases to the service's primary name, gated by provider capabilities.
+- [x] Multi-port SRV: one SRV record per distinct published port; SRV/TXT planning matches by exact value within the RRset.
 
 ## Verification notes
 
