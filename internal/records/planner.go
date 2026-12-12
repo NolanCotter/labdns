@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labdns/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/dns"
 )
 
 func Plan(_ context.Context, desired []dns.DesiredRecord, existing []dns.DNSRecord) ([]dns.Change, error) {

@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/labdns/labdns/internal/dns"
-	"github.com/labdns/labdns/internal/state"
+	"github.com/NolanCotter/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/state"
 )
 
 type fakeProvider struct {

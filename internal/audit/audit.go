@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/google/uuid"
-	"github.com/labdns/labdns/internal/state"
+	"github.com/NolanCotter/labdns/internal/state"
 	"time"
 )
 

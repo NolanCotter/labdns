@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labdns/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/dns"
 	mdns "github.com/miekg/dns"
 )
 

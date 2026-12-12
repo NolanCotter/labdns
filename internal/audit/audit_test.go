@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/labdns/labdns/internal/audit"
-	"github.com/labdns/labdns/internal/state"
+	"github.com/NolanCotter/labdns/internal/audit"
+	"github.com/NolanCotter/labdns/internal/state"
 )
 
 func TestLogStoresMetadata(t *testing.T) {

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labdns/labdns/internal/audit"
-	"github.com/labdns/labdns/internal/dns"
-	"github.com/labdns/labdns/internal/state"
+	"github.com/NolanCotter/labdns/internal/audit"
+	"github.com/NolanCotter/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/state"
 )
 
 func open(t *testing.T) *state.Store {

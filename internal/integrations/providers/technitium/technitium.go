@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labdns/labdns/internal/dns"
-	"github.com/labdns/labdns/internal/records"
-	"github.com/labdns/labdns/internal/secrets"
+	"github.com/NolanCotter/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/records"
+	"github.com/NolanCotter/labdns/internal/secrets"
 )
 
 type Provider struct {

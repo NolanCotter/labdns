@@ -2,7 +2,7 @@ package pihole
 
 import (
 	"context"
-	"github.com/labdns/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/dns"
 	"net/http"
 	"net/http/httptest"
 	"testing"

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labdns/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/dns"
 )
 
 func TestResolveEnv(t *testing.T) {

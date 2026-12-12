@@ -1,4 +1,4 @@
-module github.com/labdns/labdns
+module github.com/NolanCotter/labdns
 
 go 1.23.0
 

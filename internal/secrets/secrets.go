@@ -2,7 +2,7 @@ package secrets
 
 import (
 	"fmt"
-	"github.com/labdns/labdns/internal/dns"
+	"github.com/NolanCotter/labdns/internal/dns"
 	"os"
 	"strings"
 )
