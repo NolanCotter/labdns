@@ -217,8 +217,8 @@ func (a *App) Desired(services []dns.Service) ([]dns.DesiredRecord, error) {
 					continue
 				}
 				reverse := reverseName(ip)
-				zone := strings.TrimSuffix(strings.ToLower(a.Config.Domain.PTRZone), ".")
-				if reverse != zone && !strings.HasSuffix(reverse, "."+zone) {
+				zone, ok := ptrZoneFor(ip, a.Config.Domain.PTRZone)
+				if !ok {
 					continue
 				}
 				k := reverse + "|" + name
@@ -248,15 +248,37 @@ func srvPorts(s dns.Service, target, zone string) []srvRecord {
 			proto = "tcp"
 		}
 		name := fmt.Sprintf("_%s._%s.%s", label, proto, strings.TrimSuffix(zone, "."))
-		if seen[name] {
+		value := fmt.Sprintf("0 0 %d %s", p.Port, target)
+		// One SRV record per distinct port: several ports may share the
+		// same _svc._proto name in a single RRset.
+		if seen[name+"|"+value] {
 			continue
 		}
-		seen[name] = true
-		out = append(out, srvRecord{name: name, value: fmt.Sprintf("0 0 %d %s", p.Port, target)})
+		seen[name+"|"+value] = true
+		out = append(out, srvRecord{name: name, value: value})
 	}
 	return out
 }
 func isAddressType(t dns.RecordType) bool { return t == dns.RecordA || t == dns.RecordAAAA }
+
+// ptrZoneFor picks the reverse zone for an address. A custom configured
+// zone that suffix-matches the reverse name wins; the well-known roots
+// select each other by family, so ptr_zone: in-addr.arpa still yields
+// IPv6 PTR records in ip6.arpa (and vice versa) instead of dropping them.
+func ptrZoneFor(ip netip.Addr, configured string) (string, bool) {
+	zone := strings.TrimSuffix(strings.ToLower(configured), ".")
+	reverse := reverseName(ip)
+	if reverse == zone || strings.HasSuffix(reverse, "."+zone) {
+		return zone, true
+	}
+	switch {
+	case zone == "in-addr.arpa" && ip.Is6():
+		return "ip6.arpa", true
+	case zone == "ip6.arpa" && ip.Is4():
+		return "in-addr.arpa", true
+	}
+	return "", false
+}
 func reverseName(ip netip.Addr) string {
 	if ip.Is4() {
 		b := ip.As4()

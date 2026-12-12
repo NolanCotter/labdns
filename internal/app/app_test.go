@@ -159,6 +159,8 @@ func TestDesiredAdvancedRecords(t *testing.T) {
 		"TXT web.home.arpa":          "managed-by=labdns service=web.home.arpa source=docker",
 		"SRV _web._tcp.home.arpa":    "0 0 18080 web.home.arpa",
 		"PTR 20.0.0.10.in-addr.arpa": "web.home.arpa",
+		// IPv6 PTR lands in ip6.arpa even though ptr_zone is in-addr.arpa.
+		"PTR " + "0.2" + strings.Repeat(".0", 28) + ".d.f.ip6.arpa": "web.home.arpa",
 	}
 	for k, v := range want {
 		d, ok := got[k]
@@ -171,6 +173,47 @@ func TestDesiredAdvancedRecords(t *testing.T) {
 	}
 	if got["PTR 20.0.0.10.in-addr.arpa"].Zone != "in-addr.arpa" {
 		t.Fatalf("ptr zone wrong: %#v", got["PTR 20.0.0.10.in-addr.arpa"])
+	}
+	if got["PTR "+"0.2"+strings.Repeat(".0", 28)+".d.f.ip6.arpa"].Zone != "ip6.arpa" {
+		t.Fatalf("ipv6 ptr zone wrong: %#v", got["PTR "+"0.2"+strings.Repeat(".0", 28)+".d.f.ip6.arpa"])
+	}
+}
+
+func TestDesiredMultiPortSRV(t *testing.T) {
+	a := newTestApp(t, newFake())
+	a.Config.Domain.CreateSRV = true
+	svc := webService()
+	svc.Ports = []dns.ServicePort{
+		{Port: 8080, Protocol: "tcp", Published: true},
+		{Port: 8443, Protocol: "tcp", Published: true},
+		{Port: 8080, Protocol: "tcp", Published: true},
+		{Port: 5353, Protocol: "udp", Published: true},
+	}
+	a.DiscoverOverride = func(context.Context) ([]dns.Service, error) {
+		return []dns.Service{svc}, nil
+	}
+	plan, e := a.CreatePlan(context.Background())
+	if e != nil {
+		t.Fatal(e)
+	}
+	srv := map[string]bool{}
+	for _, d := range plan.Desired {
+		if d.Type == dns.RecordSRV {
+			srv[d.Name+" -> "+d.Value] = true
+		}
+	}
+	want := map[string]bool{
+		"_web._tcp.home.arpa -> 0 0 8080 web.home.arpa": true,
+		"_web._tcp.home.arpa -> 0 0 8443 web.home.arpa": true,
+		"_web._udp.home.arpa -> 0 0 5353 web.home.arpa": true,
+	}
+	if len(srv) != len(want) {
+		t.Fatalf("srv set = %#v, want %#v", srv, want)
+	}
+	for k := range want {
+		if !srv[k] {
+			t.Fatalf("missing SRV %q in %#v", k, srv)
+		}
 	}
 }
 

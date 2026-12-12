@@ -70,6 +70,25 @@ func TestSameNameDifferentTypes(t *testing.T) {
 		t.Fatalf("unexpected plan: %#v", p)
 	}
 }
+func TestSRVSecondPortCreatesAdditionalRecord(t *testing.T) {
+	d := []dns.DesiredRecord{{ServiceID: "s", Zone: "home.arpa", Name: "_web._tcp.home.arpa", Type: dns.RecordSRV, Value: "0 0 8443 web.home.arpa", TTL: time.Minute}}
+	existing := []dns.DNSRecord{{Name: "_web._tcp.home.arpa", Type: dns.RecordSRV, Value: "0 0 8080 web.home.arpa", Managed: true}}
+	p, e := Plan(context.Background(), d, existing)
+	if e != nil || len(p) != 1 || p[0].Type != dns.ChangeCreate {
+		t.Fatalf("expected create for second SRV port: %#v %v", p, e)
+	}
+}
+func TestSRVExactValueNoChangeAmongMany(t *testing.T) {
+	d := []dns.DesiredRecord{{ServiceID: "s", Zone: "home.arpa", Name: "_web._tcp.home.arpa", Type: dns.RecordSRV, Value: "0 0 8443 web.home.arpa", TTL: time.Minute}}
+	existing := []dns.DNSRecord{
+		{Name: "_web._tcp.home.arpa", Type: dns.RecordSRV, Value: "0 0 8080 web.home.arpa", Managed: true},
+		{Name: "_web._tcp.home.arpa", Type: dns.RecordSRV, Value: "0 0 8443 web.home.arpa", TTL: time.Minute, Managed: true},
+	}
+	p, e := Plan(context.Background(), d, existing)
+	if e != nil || len(p) != 1 || p[0].Type != dns.ChangeNoChange {
+		t.Fatalf("expected no-change for exact SRV value: %#v %v", p, e)
+	}
+}
 func TestRequireAdoptableRejectsOtherChanges(t *testing.T) {
 	if e := RequireAdoptable(dns.Change{Type: dns.ChangeCreate}); e == nil {
 		t.Fatal("expected error")

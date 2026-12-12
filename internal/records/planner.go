@@ -23,6 +23,26 @@ func Plan(_ context.Context, desired []dns.DesiredRecord, existing []dns.DNSReco
 			changes = append(changes, dns.Change{ID: uuid.NewString(), Type: dns.ChangeCreate, Record: record, Reason: "record does not exist"})
 			continue
 		}
+		if multiValue(d.Type) {
+			// SRV/TXT are RRsets: several values may coexist under one
+			// name+type. Match on the exact value; a missing value is an
+			// additional member to create, not a conflict.
+			exact := []dns.DNSRecord{}
+			for _, m := range matches {
+				if m.Value == d.Value {
+					exact = append(exact, m)
+				}
+			}
+			if len(exact) > 1 {
+				changes = append(changes, dns.Change{ID: uuid.NewString(), Type: dns.ChangeConflict, Record: record, Previous: &exact[0], Reason: "multiple existing records with this name, type, and value"})
+				continue
+			}
+			if len(exact) == 0 {
+				changes = append(changes, dns.Change{ID: uuid.NewString(), Type: dns.ChangeCreate, Record: record, Reason: "record value does not exist in multi-value RRset"})
+				continue
+			}
+			matches = exact
+		}
 		if len(matches) > 1 {
 			changes = append(changes, dns.Change{ID: uuid.NewString(), Type: dns.ChangeConflict, Record: record, Reason: "multiple existing records for this name and type"})
 			continue
@@ -49,7 +69,11 @@ func HasBlocking(changes []dns.Change) bool {
 	return false
 }
 func key(name string, t dns.RecordType) string { return canonical(name) + "|" + string(t) }
-func canonical(s string) string                { return strings.TrimSuffix(strings.ToLower(s), ".") }
+
+// multiValue reports record types whose RRset may hold several distinct
+// values under one name (e.g. one SRV record per published port).
+func multiValue(t dns.RecordType) bool { return t == dns.RecordSRV || t == dns.RecordTXT }
+func canonical(s string) string        { return strings.TrimSuffix(strings.ToLower(s), ".") }
 func RequireAdoptable(c dns.Change) error {
 	if c.Type != dns.ChangeConflict || c.Previous == nil {
 		return fmt.Errorf("change is not an adoptable conflict")
