@@ -59,6 +59,37 @@ func TestTruncatesLongLabel(t *testing.T) {
 		t.Fatalf("label length = %d, want 63 (%q)", len(label), got)
 	}
 }
+func TestServiceTemplateRendering(t *testing.T) {
+	e := Engine{Zone: "home.arpa", CollisionStrategy: "suffix-host", ServiceTemplate: "{{ .Service }}-svc.{{ .Zone }}"}
+	got, err := e.Suggest("Jellyfin", "media", map[string]bool{})
+	if err != nil || got != "jellyfin-svc.home.arpa" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	// Collision suffix applies to the rendered prefix.
+	got, err = e.Suggest("Jellyfin", "media", map[string]bool{"jellyfin-svc.home.arpa": true})
+	if err != nil || got != "jellyfin-svc-media.home.arpa" {
+		t.Fatalf("collision got %q, %v", got, err)
+	}
+}
+func TestTemplateOutsideZoneRejected(t *testing.T) {
+	e := Engine{Zone: "home.arpa", ServiceTemplate: "{{ .Service }}.evil.example"}
+	if _, err := e.Suggest("jellyfin", "media", map[string]bool{}); err == nil {
+		t.Fatal("expected outside-zone rejection")
+	}
+}
+func TestBadTemplateErrors(t *testing.T) {
+	e := Engine{Zone: "home.arpa", ServiceTemplate: "{{ .Nope }}.{{ .Zone }}"}
+	if _, err := e.Suggest("jellyfin", "media", map[string]bool{}); err == nil {
+		t.Fatal("expected template render error")
+	}
+}
+func TestHostTemplateFallback(t *testing.T) {
+	e := Engine{Zone: "home.arpa", HostTemplate: "{{ .Host }}-host.{{ .Zone }}"}
+	got, err := e.Suggest("!!!", "MediaBox", map[string]bool{})
+	if err != nil || got != "mediabox-host.home.arpa" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
 func TestCollisionWithoutStrategy(t *testing.T) {
 	e := Engine{Zone: "home.arpa"}
 	if _, err := e.Suggest("jellyfin", "media", map[string]bool{"jellyfin.home.arpa": true}); err == nil {

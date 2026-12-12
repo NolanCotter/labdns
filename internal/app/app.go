@@ -174,7 +174,7 @@ func (a *App) CreatePlan(ctx context.Context) (Plan, error) {
 }
 func (a *App) Desired(services []dns.Service) ([]dns.DesiredRecord, error) {
 	used := map[string]bool{}
-	engine := naming.Engine{Zone: a.Config.Domain.Zone, CollisionStrategy: a.Config.Naming.CollisionStrategy}
+	engine := naming.Engine{Zone: a.Config.Domain.Zone, CollisionStrategy: a.Config.Naming.CollisionStrategy, ServiceTemplate: a.Config.Naming.ServiceTemplate, HostTemplate: a.Config.Naming.HostTemplate}
 	out := []dns.DesiredRecord{}
 	ptrSeen := map[string]bool{}
 	for i := range services {
