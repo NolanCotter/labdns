@@ -6,6 +6,7 @@ import (
 	"github.com/NolanCotter/labdns/internal/dns"
 	"github.com/google/uuid"
 	mdns "github.com/miekg/dns"
+	"net"
 	"strings"
 	"time"
 )
@@ -101,6 +102,124 @@ func typeCode(t dns.RecordType) uint16 {
 	default:
 		return mdns.TypeA
 	}
+}
+
+// resolverIface abstracts net.Resolver so tests can fake system
+// resolution without touching the host resolver configuration.
+type resolverIface interface {
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+	LookupCNAME(ctx context.Context, host string) (string, error)
+	LookupSRV(ctx context.Context, service, proto, name string) (string, []*net.SRV, error)
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+	LookupNS(ctx context.Context, host string) ([]*net.NS, error)
+}
+
+var stdResolver resolverIface = &net.Resolver{PreferGo: false}
+
+// System checks desired records through the OS system resolver
+// (verification.system_resolver). It is a split-horizon diagnostic:
+// the system resolver may legitimately lag or diverge from the
+// authoritative server, so mismatches are reported as warnings, never
+// failures. Direct() remains the mandatory verification gate.
+func System(ctx context.Context, desired []dns.DesiredRecord, timeout time.Duration) []dns.CheckResult {
+	out := make([]dns.CheckResult, 0, len(desired))
+	for _, d := range desired {
+		start := time.Now()
+		r := dns.CheckResult{ID: uuid.NewString(), Name: d.Name, Target: d.Value, Status: dns.CheckWarn, Severity: dns.SeverityWarning}
+		cctx := ctx
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			cctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		matched, note := systemMatches(cctx, d)
+		r.Duration = time.Since(start)
+		switch {
+		case note != "":
+			r.Evidence = note
+		case matched:
+			r.Status = dns.CheckPass
+			r.Severity = dns.SeverityInfo
+			r.Evidence = "system resolver returned expected answer"
+		default:
+			r.Evidence = "system resolver did not return expected answer (split-horizon or cache lag possible)"
+			r.Recommendation = "check that clients use the configured DNS server, or disable verification.system_resolver"
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func systemMatches(ctx context.Context, d dns.DesiredRecord) (bool, string) {
+	trim := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), ".") }
+	switch d.Type {
+	case dns.RecordA, dns.RecordAAAA:
+		network := "ip4"
+		if d.Type == dns.RecordAAAA {
+			network = "ip6"
+		}
+		ips, err := stdResolver.LookupIP(ctx, network, d.Name)
+		if err != nil {
+			return false, "system lookup failed: " + err.Error()
+		}
+		for _, ip := range ips {
+			if ip.String() == d.Value {
+				return true, ""
+			}
+		}
+		return false, ""
+	case dns.RecordCNAME:
+		target, err := stdResolver.LookupCNAME(ctx, d.Name)
+		if err != nil {
+			return false, "system lookup failed: " + err.Error()
+		}
+		return trim(target) == trim(d.Value), ""
+	case dns.RecordSRV:
+		var f [4]string
+		n, err := fmt.Sscanf(d.Value, "%s %s %s %s", &f[0], &f[1], &f[2], &f[3])
+		if err != nil || n != 4 {
+			return false, "unparseable desired SRV value"
+		}
+		_, recs, err := stdResolver.LookupSRV(ctx, "", "", d.Name)
+		if err != nil {
+			return false, "system lookup failed: " + err.Error()
+		}
+		for _, rec := range recs {
+			if fmt.Sprint(rec.Port) == f[2] && trim(rec.Target) == trim(f[3]) {
+				return true, ""
+			}
+		}
+		return false, ""
+	case dns.RecordTXT:
+		txts, err := stdResolver.LookupTXT(ctx, d.Name)
+		if err != nil {
+			return false, "system lookup failed: " + err.Error()
+		}
+		for _, t := range txts {
+			if t == d.Value {
+				return true, ""
+			}
+		}
+		return false, ""
+	case dns.RecordPTR:
+		return false, "system resolver PTR verification is not supported via net.Resolver"
+	}
+	return false, "unsupported record type for system verification"
+}
+
+// ProbeSystem checks that the system resolver can resolve the zone
+// (split-horizon diagnostic used by doctor).
+func ProbeSystem(ctx context.Context, zone string, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := stdResolver.LookupNS(cctx, zone)
+	if err != nil {
+		return fmt.Errorf("system resolver cannot resolve zone %s: %w", zone, err)
+	}
+	return nil
 }
 
 // Probe checks that a DNS server is reachable and answers a simple query.

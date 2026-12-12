@@ -342,7 +342,13 @@ func (a *App) Apply(ctx context.Context, plan Plan) (transaction.Result, error) 
 		return transaction.Result{}, fmt.Errorf("plan contains unresolved conflicts")
 	}
 	res, e := transaction.Apply(ctx, a.Store, a.Provider, plan.Changes, plan.Desired, func(ctx context.Context, d []dns.DesiredRecord) []dns.CheckResult {
-		return verification.Direct(ctx, a.Config.Verification.DirectDNSServer, d, a.Config.Verification.Timeout)
+		results := verification.Direct(ctx, a.Config.Verification.DirectDNSServer, d, a.Config.Verification.Timeout)
+		if a.Config.Verification.SystemResolver {
+			// Diagnostic only: System never returns failures, so it
+			// cannot trigger rollback of a direct-verified apply.
+			results = append(results, verification.System(ctx, d, a.Config.Verification.Timeout)...)
+		}
+		return results
 	})
 	if e != nil {
 		return res, e
@@ -458,6 +464,15 @@ func (a *App) Doctor(ctx context.Context) Report {
 		add("direct DNS verification", "fail", e.Error())
 	} else {
 		add("direct DNS verification", "pass", "DNS server answered a query")
+	}
+	if a.Config.Verification.SystemResolver {
+		if e := verification.ProbeSystem(ctx, a.Config.Domain.Zone, a.Config.Verification.Timeout); e != nil {
+			add("system resolver", "warn", e.Error()+" (clients may use a split-horizon resolver that does not see this zone)")
+		} else {
+			add("system resolver", "pass", "system resolver can resolve the zone")
+		}
+	} else {
+		add("system resolver", "warn", "verification.system_resolver is disabled; split-horizon divergence will not be reported")
 	}
 	return report
 }

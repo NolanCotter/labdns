@@ -51,6 +51,59 @@ func TestDirectPassAndFail(t *testing.T) {
 	}
 }
 
+type fakeResolver struct {
+	ips    []net.IP
+	target string
+	err    error
+}
+
+func (f fakeResolver) LookupIP(context.Context, string, string) ([]net.IP, error) {
+	return f.ips, f.err
+}
+func (f fakeResolver) LookupCNAME(context.Context, string) (string, error) { return f.target, f.err }
+func (f fakeResolver) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, f.err
+}
+func (f fakeResolver) LookupTXT(context.Context, string) ([]string, error) { return nil, f.err }
+func (f fakeResolver) LookupNS(context.Context, string) ([]*net.NS, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []*net.NS{{Host: "ns1.home.arpa."}}, nil
+}
+
+func TestSystemResolverPassAndWarn(t *testing.T) {
+	old := stdResolver
+	defer func() { stdResolver = old }()
+	stdResolver = fakeResolver{ips: []net.IP{net.ParseIP("10.0.0.5")}, target: "app.home.arpa."}
+	desired := []dns.DesiredRecord{
+		{Name: "app.home.arpa", Type: dns.RecordA, Value: "10.0.0.5"},
+		{Name: "other.home.arpa", Type: dns.RecordA, Value: "10.0.0.9"},
+		{Name: "www.home.arpa", Type: dns.RecordCNAME, Value: "app.home.arpa"},
+		{Name: "20.0.0.10.in-addr.arpa", Type: dns.RecordPTR, Value: "app.home.arpa"},
+	}
+	got := System(context.Background(), desired, time.Second)
+	if len(got) != 4 {
+		t.Fatalf("results=%#v", got)
+	}
+	// System diagnostics warn on divergence; they never fail (a fail
+	// would roll back a direct-verified apply in transaction.Apply).
+	for i, g := range got {
+		if g.Status == dns.CheckFail {
+			t.Fatalf("result[%d] must never fail: %#v", i, g)
+		}
+	}
+	if got[0].Status != dns.CheckPass || got[2].Status != dns.CheckPass {
+		t.Fatalf("expected passes: %#v", got)
+	}
+	if got[1].Status != dns.CheckWarn || got[3].Status != dns.CheckWarn {
+		t.Fatalf("expected warns: %#v", got)
+	}
+	if e := ProbeSystem(context.Background(), "home.arpa", time.Second); e != nil {
+		t.Fatalf("probe: %v", e)
+	}
+}
+
 func TestDirectWithoutServerWarns(t *testing.T) {
 	got := Direct(context.Background(), "", []dns.DesiredRecord{{Name: "a", Type: dns.RecordA, Value: "10.0.0.1"}}, time.Second)
 	if len(got) != 1 || got[0].Status != dns.CheckWarn || got[0].Severity != dns.SeverityWarning {

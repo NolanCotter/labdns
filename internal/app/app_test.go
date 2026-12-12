@@ -108,6 +108,7 @@ func newTestApp(t *testing.T, fake *fakeProvider) *App {
 	cfg.Installation.DataDirectory = t.TempDir()
 	cfg.Discovery.Docker.Enabled = false
 	cfg.Verification.DirectDNSServer = ""
+	cfg.Verification.SystemResolver = false
 	store, e := state.Open(cfg.Installation.DataDirectory)
 	if e != nil {
 		t.Fatal(e)
