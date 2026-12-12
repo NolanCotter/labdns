@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 
 	"github.com/NolanCotter/labdns/internal/dns"
@@ -42,8 +43,12 @@ func resolveFile(path string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("secret file %s is not a regular file", path)
 	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return "", fmt.Errorf("secret file %s has insecure permissions %04o; use mode 0600 or stricter", path, perm)
+	// Unix permission bits are meaningless on Windows (files report
+	// 0666), so the strict-mode check only applies there.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm&0o077 != 0 {
+			return "", fmt.Errorf("secret file %s has insecure permissions %04o; use mode 0600 or stricter", path, perm)
+		}
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

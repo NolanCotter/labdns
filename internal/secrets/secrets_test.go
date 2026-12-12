@@ -3,6 +3,7 @@ package secrets
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -39,18 +40,23 @@ func TestResolveFile(t *testing.T) {
 	if e != nil || got != "file-secret" {
 		t.Fatalf("got %q, %v", got, e)
 	}
-	loose := filepath.Join(dir, "loose")
-	if e := os.WriteFile(loose, []byte("x"), 0o644); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := Resolve(dns.SecretRef("file:" + loose)); e == nil || !strings.Contains(e.Error(), "insecure permissions") {
-		t.Fatalf("expected insecure-permissions error, got %v", e)
+	if runtime.GOOS != "windows" {
+		loose := filepath.Join(dir, "loose")
+		if e := os.WriteFile(loose, []byte("x"), 0o644); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := Resolve(dns.SecretRef("file:" + loose)); e == nil || !strings.Contains(e.Error(), "insecure permissions") {
+			t.Fatalf("expected insecure-permissions error, got %v", e)
+		}
 	}
 	if _, e := Resolve(dns.SecretRef("file:" + filepath.Join(dir, "missing"))); e == nil {
 		t.Fatal("expected missing-file error")
 	}
 }
 func TestResolveKeyringViaSecretTool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("secret-tool is a Unix desktop tool; fake is a shell script")
+	}
 	dir := t.TempDir()
 	script := "#!/bin/sh\nprintf 'keyring-secret\\n'\n"
 	p := filepath.Join(dir, "secret-tool")
