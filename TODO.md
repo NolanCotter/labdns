@@ -11,7 +11,7 @@
 
 ## Remaining gaps
 
-- [ ] Live Docker-based end-to-end suite against real Pi-hole/AdGuard Home instances. Adapters are verified against mock HTTP fixtures with synthetic data only; no live DNS service has been exercised, and Pi-hole's auth transport against a live instance is unverified.
+- [x] Live Docker-based end-to-end suite against real Pi-hole/AdGuard Home instances (`-tags e2e` tests, env-gated URLs/credentials). Verified 2026-12-12 against `adguard/adguardhome:latest` (digest `sha256:bf07bd1f…`) and `pihole/pihole:latest` (Pi-hole core v6.6, FTL v6.9). The live run exposed that Pi-hole v6 removed the legacy `/admin/api.php` interface; the Pi-hole adapter now uses the v6 REST API (session `sid` header auth, `dns.hosts` config read-modify-write).
 - [x] Secret storage beyond `env:NAME`: `file:/path` (private file, mode 0600 or stricter required) and `keyring:NAME` (via `secret-tool`) resolvers in `internal/secrets`.
 - [x] Naming templates: `naming.service_template`/`host_template` are Go text/templates (`{{ .Service }}`, `{{ .Host }}`, `{{ .Zone }}`) rendered by the naming engine; rendered names must stay inside the configured zone.
 - [x] `verification.system_resolver`: system-resolver checks run alongside direct-DNS verification as warn-only split-horizon diagnostics (never rollback triggers), plus a doctor probe of the configured zone.

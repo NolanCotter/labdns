@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -13,16 +14,74 @@ import (
 	"github.com/NolanCotter/labdns/internal/dns"
 )
 
-func TestListAndApply(t *testing.T) {
-	var calls []string
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls = append(calls, r.URL.RawQuery)
-		if r.URL.Query().Get("customdns") == "" {
-			_, _ = w.Write([]byte(`{"data":[["10.0.0.20","jellyfin.home.arpa"]]}`))
-			return
+// mockState emulates the Pi-hole v6 API surface the adapter uses:
+// POST /api/auth, GET /api/info/version, GET/PATCH dns.hosts config.
+type mockState struct {
+	records map[string]string // name -> ip
+	reject  bool
+}
+
+func (m *mockState) hostsList() []string {
+	names := make([]string, 0, len(m.records))
+	for name := range m.records {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := []string{}
+	for _, name := range names {
+		out = append(out, m.records[name]+" "+name)
+	}
+	return out
+}
+
+func (m *mockState) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/auth":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session": map[string]any{"valid": true, "sid": "test-sid", "validity": 1800, "message": "password correct"},
+			})
+		case r.URL.Path == "/api/info/version":
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": map[string]any{"core": map[string]any{"local": map[string]any{"version": "v6.6"}}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/config/dns/hosts":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config": map[string]any{"dns": map[string]any{"hosts": m.hostsList()}},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/config":
+			if m.reject {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "rejected by mock"}})
+				return
+			}
+			var payload struct {
+				Config struct {
+					DNS struct {
+						Hosts []string `json:"hosts"`
+					} `json:"dns"`
+				} `json:"config"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			m.records = map[string]string{}
+			for _, line := range payload.Config.DNS.Hosts {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					m.records[fields[1]] = fields[0]
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"took": 0.1})
+		default:
+			http.NotFound(w, r)
 		}
-		_, _ = w.Write([]byte(`{"success":true}`))
-	}))
+	})
+}
+
+func TestListAndApply(t *testing.T) {
+	m := &mockState{records: map[string]string{"jellyfin.home.arpa": "10.0.0.20"}}
+	s := httptest.NewServer(m.handler())
 	defer s.Close()
 	p := New(s.URL, "")
 	records, e := p.ListRecords(context.Background(), "home.arpa")
@@ -30,42 +89,43 @@ func TestListAndApply(t *testing.T) {
 		t.Fatalf("records=%#v err=%v", records, e)
 	}
 	_, e = p.Apply(context.Background(), []dns.Change{{Type: dns.ChangeCreate, Record: dns.DNSRecord{Name: "sonarr.home.arpa", Value: "10.0.0.20", Type: dns.RecordA, TTL: time.Minute}}})
-	if e != nil || len(calls) < 2 {
-		t.Fatalf("apply failed: %v %#v", e, calls)
+	if e != nil || m.records["sonarr.home.arpa"] != "10.0.0.20" {
+		t.Fatalf("apply failed: %v records=%#v", e, m.records)
+	}
+	// Unrelated existing hosts survive the whole-list PATCH.
+	if m.records["jellyfin.home.arpa"] != "10.0.0.20" {
+		t.Fatalf("existing host lost: %#v", m.records)
 	}
 }
 
-type mockState struct {
-	records map[string]string // name -> ip
-	reject  bool
-}
-
-func (m *mockState) handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		w.Header().Set("Content-Type", "application/json")
-		switch q.Get("customdns") {
-		case "":
-			data := [][]string{}
-			for name, ip := range m.records {
-				data = append(data, []string{ip, name})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
-		case "add", "delete":
-			if m.reject {
-				_, _ = w.Write([]byte(`{"success":false}`))
-				return
-			}
-			if q.Get("customdns") == "add" {
-				m.records[q.Get("domain")] = q.Get("ip")
-			} else {
-				delete(m.records, q.Get("domain"))
-			}
-			_, _ = w.Write([]byte(`{"success":true}`))
-		default:
-			http.NotFound(w, r)
+func TestAuthTransportUsesSIDHeader(t *testing.T) {
+	t.Setenv("LABDNS_TEST_PIHOLE_PW", "correct-horse")
+	m := &mockState{records: map[string]string{}}
+	gated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth" {
+			m.handler().ServeHTTP(w, r)
+			return
 		}
+		if r.Header.Get("sid") != "test-sid" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "Unauthorized"}})
+			return
+		}
+		m.handler().ServeHTTP(w, r)
 	})
+	s := httptest.NewServer(gated)
+	defer s.Close()
+	p := New(s.URL, "env:LABDNS_TEST_PIHOLE_PW")
+	ctx := context.Background()
+	if e := p.Validate(ctx, dns.ProviderInstance{}, "env:LABDNS_TEST_PIHOLE_PW"); e != nil {
+		t.Fatalf("validate with sid auth: %v", e)
+	}
+	if _, e := p.Apply(ctx, []dns.Change{{Type: dns.ChangeCreate, Record: dns.DNSRecord{Name: "auth.home.arpa", Value: "10.0.0.40", Type: dns.RecordA}}}); e != nil {
+		t.Fatalf("apply with sid auth: %v", e)
+	}
+	if m.records["auth.home.arpa"] != "10.0.0.40" {
+		t.Fatalf("record missing after authed apply: %#v", m.records)
+	}
 }
 
 func TestListTypesAndZoneBoundary(t *testing.T) {

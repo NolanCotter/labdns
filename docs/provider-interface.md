@@ -6,7 +6,7 @@ Supported adapters and record types:
 
 | Provider | Types | Notes |
 | --- | --- | --- |
-| Pi-hole (`pihole`) | A, AAAA | Custom DNS via the HTTP admin API. Planning rejects other types. |
+| Pi-hole (`pihole`) | A, AAAA | Custom DNS via the Pi-hole v6 REST API (`dns.hosts` config; session `sid` header auth). Planning rejects other types. |
 | AdGuard Home (`adguard`) | A, AAAA, CNAME | Rewrites API; basic auth from the configured secret reference. |
 | Technitium (`technitium`) | A, AAAA, CNAME, PTR, SRV, TXT | Zone-aware: each record is added to its own zone, so PTR records land in the reverse zone. |
 | RFC 2136 (`rfc2136`) | A, AAAA, CNAME, PTR, SRV, TXT | Dynamic updates with optional TSIG; listing uses AXFR. Updates are single-message (atomic per record). |
@@ -14,4 +14,4 @@ Supported adapters and record types:
 
 Capability advertisements gate planning: `labdns doctor` reports a critical failure when an enabled `domain.create_*` record type is unsupported by the configured provider, and each provider's `Plan` rejects unsupported desired types before any mutation.
 
-All adapters are covered by mock HTTP/DNS fixture tests with synthetic data. Live end-to-end verification against real Pi-hole/AdGuard Home instances remains outstanding (see TODO.md).
+All adapters are covered by mock HTTP/DNS fixture tests with synthetic data. Live end-to-end tests (`-tags e2e`, env-gated) against real Pi-hole/AdGuard Home containers were verified 2026-12-12 (see TODO.md).

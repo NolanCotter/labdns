@@ -70,4 +70,4 @@ go vet ./...
 go build ./cmd/labdns
 ```
 
-Provider adapters are covered by mock HTTP/DNS fixture tests using synthetic data only; no live DNS service is contacted. Secret references support `env:NAME`, `file:/path` (mode 0600 or stricter), and `keyring:NAME` (via `secret-tool`); naming templates (`naming.service_template`/`host_template`) are rendered by the naming engine. The remaining gap — a live Docker-based end-to-end suite against real Pi-hole/AdGuard instances — is tracked in [TODO.md](TODO.md).
+Provider adapters are covered by mock HTTP/DNS fixture tests using synthetic data only. Live end-to-end tests against real Pi-hole/AdGuard Home containers live behind the `e2e` build tag and environment-gated URLs/credentials (`LABDNS_E2E_ADGUARD_URL`, `LABDNS_E2E_PIHOLE_URL`, …); they were verified against current images on 2026-12-12 (see [TODO.md](TODO.md)). Secret references support `env:NAME`, `file:/path` (mode 0600 or stricter), and `keyring:NAME` (via `secret-tool`); naming templates (`naming.service_template`/`host_template`) are rendered by the naming engine.

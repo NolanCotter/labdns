@@ -1,25 +1,41 @@
-// Package pihole implements Pi-hole's supported HTTP custom-DNS interface.
+// Package pihole implements Pi-hole v6's REST API (FTL).
+//
+// The legacy /admin/api.php interface was removed in Pi-hole v6, so
+// this adapter speaks the v6 API:
+//
+//   - Auth: POST /api/auth {"password": ...} returns a session id,
+//     sent back as the `sid` request header on subsequent calls.
+//   - Local DNS records live in the `dns.hosts` config element
+//     ("<ip> <name>" lines), read via GET /api/config/dns/hosts and
+//     written as a whole-list PATCH /api/config.
 package pihole
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/NolanCotter/labdns/internal/dns"
 	"github.com/NolanCotter/labdns/internal/records"
 	"github.com/NolanCotter/labdns/internal/secrets"
 	"github.com/google/uuid"
-	"net/http"
-	"net/netip"
-	"net/url"
-	"strings"
-	"time"
 )
 
 type Provider struct {
 	Instance   dns.ProviderInstance
 	Credential dns.SecretRef
 	Client     *http.Client
+
+	mu     sync.Mutex
+	sid    string
+	sidExp time.Time
 }
 
 func New(baseURL string, credential dns.SecretRef) *Provider {
@@ -28,13 +44,10 @@ func New(baseURL string, credential dns.SecretRef) *Provider {
 func (p *Provider) ID() string          { return "pihole" }
 func (p *Provider) DisplayName() string { return "Pi-hole" }
 func (p *Provider) Detect(ctx context.Context) ([]dns.ProviderInstance, error) {
-	r, e := p.request(ctx, http.MethodGet, "/admin/api.php?summaryRaw", nil)
-	if e != nil {
-		return nil, e
-	}
-	defer r.Body.Close()
-	if r.StatusCode >= 300 {
-		return nil, fmt.Errorf("Pi-hole detection returned %s", r.Status)
+	if _, status, err := p.call(ctx, http.MethodGet, "/api/info/version", nil); err != nil {
+		return nil, err
+	} else if status >= 300 {
+		return nil, fmt.Errorf("Pi-hole detection returned status %d", status)
 	}
 	return []dns.ProviderInstance{p.Instance}, nil
 }
@@ -42,59 +55,202 @@ func (p *Provider) Validate(ctx context.Context, _ dns.ProviderInstance, credent
 	if credential != "" {
 		p.Credential = credential
 	}
-	r, e := p.request(ctx, http.MethodGet, "/admin/api.php?summaryRaw", nil)
-	if e != nil {
-		return e
+	if p.Credential != "" {
+		p.mu.Lock()
+		p.sid = ""
+		p.mu.Unlock()
+		if _, err := p.login(ctx); err != nil {
+			return fmt.Errorf("Pi-hole authentication failed: %w", err)
+		}
 	}
-	defer r.Body.Close()
-	if r.StatusCode == http.StatusUnauthorized || r.StatusCode == http.StatusForbidden {
+	_, status, err := p.call(ctx, http.MethodGet, "/api/info/version", nil)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return fmt.Errorf("Pi-hole authentication failed")
 	}
-	if r.StatusCode >= 300 {
-		return fmt.Errorf("Pi-hole validation returned %s", r.Status)
+	if status >= 300 {
+		return fmt.Errorf("Pi-hole validation returned status %d", status)
 	}
 	return nil
 }
 func (p *Provider) Capabilities(context.Context, dns.ProviderInstance) (dns.Capabilities, error) {
 	return dns.Capabilities{SupportsA: true, SupportsAAAA: true}, nil
 }
-func (p *Provider) ListRecords(ctx context.Context, zone string) ([]dns.DNSRecord, error) {
-	r, e := p.request(ctx, http.MethodGet, "/admin/api.php?customdns", nil)
-	if e != nil {
-		return nil, e
+
+// --- v6 API transport ---
+
+type loginResponse struct {
+	Session struct {
+		Valid    bool   `json:"valid"`
+		SID      string `json:"sid"`
+		Validity int    `json:"validity"`
+		Message  string `json:"message"`
+	} `json:"session"`
+}
+
+func (p *Provider) login(ctx context.Context) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sid != "" && time.Until(p.sidExp) > time.Minute {
+		return p.sid, nil
 	}
-	defer r.Body.Close()
-	if r.StatusCode >= 300 {
-		return nil, fmt.Errorf("Pi-hole list records: %s", r.Status)
+	if p.Credential == "" {
+		return "", nil
 	}
-	var wire map[string]any
-	if e = json.NewDecoder(r.Body).Decode(&wire); e != nil {
-		return nil, e
+	token, err := secrets.Resolve(p.Credential)
+	if err != nil {
+		return "", err
 	}
-	entries, _ := wire["data"].([]any)
-	out := []dns.DNSRecord{}
-	for _, v := range entries {
-		name, value := "", ""
-		switch x := v.(type) {
-		case map[string]any:
-			name, _ = x["domain"].(string)
-			value, _ = x["ip"].(string)
-		case []any:
-			if len(x) >= 2 {
-				value, _ = x[0].(string)
-				name, _ = x[1].(string)
+	payload, _ := json.Marshal(map[string]string{"password": token})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.Instance.BaseURL+"/api/auth", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.Client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("login returned status %d: %s", resp.StatusCode, apiErrorMessage(body))
+	}
+	var lr loginResponse
+	if err := json.Unmarshal(body, &lr); err != nil {
+		return "", err
+	}
+	if !lr.Session.Valid || lr.Session.SID == "" {
+		return "", fmt.Errorf("login rejected: %s", lr.Session.Message)
+	}
+	p.sid = lr.Session.SID
+	ttl := time.Duration(lr.Session.Validity) * time.Second
+	if ttl <= 0 {
+		ttl = 30 * time.Minute
+	}
+	p.sidExp = time.Now().Add(ttl)
+	return p.sid, nil
+}
+
+func apiErrorMessage(body []byte) string {
+	var wire struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &wire) == nil && wire.Error.Message != "" {
+		return wire.Error.Message
+	}
+	return strings.TrimSpace(string(body))
+}
+
+// call performs an authenticated API request, retrying once after a
+// fresh login if the cached session was rejected (401).
+func (p *Provider) call(ctx context.Context, method, path string, payload any) ([]byte, int, error) {
+	var body []byte
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, 0, err
+		}
+		body = b
+	}
+	do := func() ([]byte, int, error) {
+		var rdr io.Reader
+		if body != nil {
+			rdr = bytes.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, p.Instance.BaseURL+path, rdr)
+		if err != nil {
+			return nil, 0, err
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if p.Credential != "" {
+			sid, err := p.login(ctx)
+			if err != nil {
+				return nil, 0, err
+			}
+			if sid != "" {
+				req.Header.Set("sid", sid)
 			}
 		}
-		if name == "" || value == "" {
+		resp, err := p.Client.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return b, resp.StatusCode, nil
+	}
+	respBody, status, err := do()
+	if err == nil && status == http.StatusUnauthorized && p.Credential != "" {
+		p.mu.Lock()
+		p.sid = ""
+		p.mu.Unlock()
+		respBody, status, err = do()
+	}
+	return respBody, status, err
+}
+
+func (p *Provider) getHosts(ctx context.Context) ([]string, error) {
+	body, status, err := p.call(ctx, http.MethodGet, "/api/config/dns/hosts", nil)
+	if err != nil {
+		return nil, err
+	}
+	if status >= 300 {
+		return nil, fmt.Errorf("Pi-hole list records: status %d: %s", status, apiErrorMessage(body))
+	}
+	var wire struct {
+		Config struct {
+			DNS struct {
+				Hosts []string `json:"hosts"`
+			} `json:"dns"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return nil, err
+	}
+	if wire.Config.DNS.Hosts == nil {
+		return []string{}, nil
+	}
+	return wire.Config.DNS.Hosts, nil
+}
+
+func (p *Provider) setHosts(ctx context.Context, hosts []string) error {
+	if hosts == nil {
+		hosts = []string{}
+	}
+	payload := map[string]any{"config": map[string]any{"dns": map[string]any{"hosts": hosts}}}
+	body, status, err := p.call(ctx, http.MethodPatch, "/api/config", payload)
+	if err != nil {
+		return err
+	}
+	if status >= 300 {
+		return fmt.Errorf("Pi-hole rejected hosts update: status %d: %s", status, apiErrorMessage(body))
+	}
+	return nil
+}
+
+// --- record operations ---
+
+func (p *Provider) ListRecords(ctx context.Context, zone string) ([]dns.DNSRecord, error) {
+	hosts, err := p.getHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []dns.DNSRecord{}
+	z := strings.TrimSuffix(strings.ToLower(zone), ".")
+	for _, line := range hosts {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			continue
 		}
-		name = strings.TrimSuffix(strings.ToLower(name), ".")
-		z := strings.TrimSuffix(strings.ToLower(zone), ".")
-		if z != "" && name != z && !strings.HasSuffix(strings.ToLower(name), "."+z) {
-			continue
-		}
-		ip, e := netip.ParseAddr(value)
-		if e != nil {
+		ip, err := netip.ParseAddr(fields[0])
+		if err != nil {
 			continue
 		}
 		t := dns.RecordAAAA
@@ -103,7 +259,13 @@ func (p *Provider) ListRecords(ctx context.Context, zone string) ([]dns.DNSRecor
 		} else if !ip.Is6() {
 			continue
 		}
-		out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: name, Type: t, Value: ip.String(), TTL: 0, Managed: false})
+		for _, rawName := range fields[1:] {
+			name := strings.TrimSuffix(strings.ToLower(rawName), ".")
+			if z != "" && name != z && !strings.HasSuffix(name, "."+z) {
+				continue
+			}
+			out = append(out, dns.DNSRecord{ID: uuid.NewString(), ProviderID: p.ID(), Zone: zone, Name: name, Type: t, Value: ip.String(), TTL: 0, Managed: false})
+		}
 	}
 	return out, nil
 }
@@ -134,40 +296,84 @@ func (p *Provider) Apply(ctx context.Context, changes []dns.Change) ([]dns.Appli
 func (p *Provider) mutate(ctx context.Context, c dns.Change) error {
 	switch c.Type {
 	case dns.ChangeCreate:
-		return p.callCustom(ctx, "add", c.Record.Name, c.Record.Value)
+		return p.addHost(ctx, c.Record.Value, c.Record.Name)
 	case dns.ChangeDelete:
-		return p.callCustom(ctx, "delete", c.Record.Name, c.Record.Value)
+		return p.removeHost(ctx, c.Record.Value, c.Record.Name)
 	case dns.ChangeUpdate:
 		if c.Previous == nil {
 			return fmt.Errorf("update lacks previous record")
 		}
-		if e := p.callCustom(ctx, "delete", c.Previous.Name, c.Previous.Value); e != nil {
+		if e := p.removeHost(ctx, c.Previous.Value, c.Previous.Name); e != nil {
 			return e
 		}
-		return p.callCustom(ctx, "add", c.Record.Name, c.Record.Value)
+		return p.addHost(ctx, c.Record.Value, c.Record.Name)
 	}
 	return fmt.Errorf("unsupported change %s", c.Type)
 }
-func (p *Provider) callCustom(ctx context.Context, action, name, value string) error {
-	q := url.Values{}
-	q.Set("customdns", action)
-	q.Set("domain", name)
-	q.Set("ip", value)
-	r, e := p.request(ctx, http.MethodGet, "/admin/api.php?"+q.Encode(), nil)
-	if e != nil {
-		return e
+
+func hostLineHas(line, ip, name string) bool {
+	fields := strings.Fields(line)
+	if len(fields) < 2 || fields[0] != ip {
+		return false
 	}
-	defer r.Body.Close()
-	if r.StatusCode >= 300 {
-		return fmt.Errorf("Pi-hole %s %s: %s", action, name, r.Status)
+	for _, n := range fields[1:] {
+		if strings.EqualFold(strings.TrimSuffix(n, "."), strings.TrimSuffix(name, ".")) {
+			return true
+		}
 	}
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
-	if success, ok := body["success"].(bool); ok && !success {
-		return fmt.Errorf("Pi-hole rejected %s for %s", action, name)
+	return false
+}
+
+func (p *Provider) addHost(ctx context.Context, ip, name string) error {
+	hosts, err := p.getHosts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, line := range hosts {
+		if hostLineHas(line, ip, name) {
+			return nil
+		}
+	}
+	hosts = append(hosts, ip+" "+name)
+	if err := p.setHosts(ctx, hosts); err != nil {
+		return fmt.Errorf("Pi-hole rejected add for %s: %w", name, err)
 	}
 	return nil
 }
+
+func (p *Provider) removeHost(ctx context.Context, ip, name string) error {
+	hosts, err := p.getHosts(ctx)
+	if err != nil {
+		return err
+	}
+	out := make([]string, 0, len(hosts))
+	changed := false
+	for _, line := range hosts {
+		if !hostLineHas(line, ip, name) {
+			out = append(out, line)
+			continue
+		}
+		changed = true
+		fields := strings.Fields(line)
+		keep := []string{fields[0]}
+		for _, n := range fields[1:] {
+			if !strings.EqualFold(strings.TrimSuffix(n, "."), strings.TrimSuffix(name, ".")) {
+				keep = append(keep, n)
+			}
+		}
+		if len(keep) >= 2 {
+			out = append(out, strings.Join(keep, " "))
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := p.setHosts(ctx, out); err != nil {
+		return fmt.Errorf("Pi-hole rejected delete for %s: %w", name, err)
+	}
+	return nil
+}
+
 func (p *Provider) Verify(ctx context.Context, desired []dns.DesiredRecord) ([]dns.CheckResult, error) {
 	existing, e := p.ListRecords(ctx, "")
 	if e != nil {
@@ -193,39 +399,25 @@ func (p *Provider) Rollback(ctx context.Context, changes []dns.AppliedChange) er
 		c := changes[i].Change
 		switch c.Type {
 		case dns.ChangeCreate:
-			if e := p.callCustom(ctx, "delete", c.Record.Name, c.Record.Value); e != nil {
+			if e := p.removeHost(ctx, c.Record.Value, c.Record.Name); e != nil {
 				return e
 			}
 		case dns.ChangeDelete:
 			if c.Previous != nil {
-				if e := p.callCustom(ctx, "add", c.Previous.Name, c.Previous.Value); e != nil {
+				if e := p.addHost(ctx, c.Previous.Value, c.Previous.Name); e != nil {
 					return e
 				}
 			}
 		case dns.ChangeUpdate:
-			if e := p.callCustom(ctx, "delete", c.Record.Name, c.Record.Value); e != nil {
+			if e := p.removeHost(ctx, c.Record.Value, c.Record.Name); e != nil {
 				return e
 			}
 			if c.Previous != nil {
-				if e := p.callCustom(ctx, "add", c.Previous.Name, c.Previous.Value); e != nil {
+				if e := p.addHost(ctx, c.Previous.Value, c.Previous.Name); e != nil {
 					return e
 				}
 			}
 		}
 	}
 	return nil
-}
-func (p *Provider) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
-	req, e := http.NewRequestWithContext(ctx, method, p.Instance.BaseURL+path, nil)
-	if e != nil {
-		return nil, e
-	}
-	if p.Credential != "" {
-		token, e := secrets.Resolve(p.Credential)
-		if e != nil {
-			return nil, e
-		}
-		req.Header.Set("X-Auth", token)
-	}
-	return p.Client.Do(req)
 }
